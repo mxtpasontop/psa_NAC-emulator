@@ -156,14 +156,16 @@ static int called_from(const void *address, const char *library) {
  * ScreenInformation::setTimeout(60000) (Media's RADIO-MEDIA OPTIONS panel,
  * MEDIA_0006, among them); libHmiScreenManager then closes the screen through
  * sltShownTimeoutExpired. Under TCG one interaction takes most of that minute,
- * so the panel closed under the user. Timeouts of 10 s or more set from an
- * app's *HMILib become NAC_SCREEN_TIMEOUT_MS (default 300000, the most
- * ScreenInformation accepts; 0 disables auto-close). Short info popups (3 s,
- * 7 s) and the ScreenManager's own calls are unchanged. */
+ * so the panel closed under the user. Even 300000 (the most ScreenInformation
+ * accepts) closed it within a few minutes of a TCG run, so timeouts of 10 s or
+ * more set from an app's *HMILib become NAC_SCREEN_TIMEOUT_MS, default 0: no
+ * auto-close timer at all (hasTimeout() is false); such popups close when the
+ * user closes them. Short info popups (3 s, 7 s) and the ScreenManager's own
+ * calls are unchanged. */
 void _ZN5uifwk7screens17ScreenInformation10setTimeoutEi(void *self, int milliseconds) {
     void (*real)(void *, int) = dlsym(NEXT, "_ZN5uifwk7screens17ScreenInformation10setTimeoutEi");
     if (milliseconds >= 10000 && called_from(__builtin_return_address(0), "HMILib")) {
-        int scaled = env_ms("NAC_SCREEN_TIMEOUT_MS", 300000);
+        int scaled = env_ms("NAC_SCREEN_TIMEOUT_MS", 0);
         if (scaled > 300000) scaled = 300000;
         static int reported;
         if (!reported) {
@@ -675,6 +677,70 @@ static int prof_on(void) {
         prof_state=value && *value && *value!='0' ? 1 : 2;
     }
     return prof_state==1;
+}
+
+/* With the profile on, log which QML items mark a short window (the 55-pixel
+ * status bar) dirty: every dirty item costs a full softpipe frame. One line per
+ * dirtyItem() call, at most 600 per process:
+ *   NAC_DIRTY ms= window=WxH item=<class> parent=<class> */
+static const char *qobject_class(void *object) {
+    static const char *(*class_name)(const void *);
+    if (!object) return "-";
+    if (!class_name) class_name = dlsym(NEXT, "_ZNK11QMetaObject9classNameEv");
+    const void *(*meta)(void *) = (const void *(*)(void *))(*(void ***)object)[0];
+    const void *meta_object = meta ? meta(object) : 0;
+    const char *name = class_name && meta_object ? class_name(meta_object) : 0;
+    return name ? name : "?";
+}
+
+void _ZN19QQuickWindowPrivate9dirtyItemEP10QQuickItem(void *self, void *item) {
+    static void (*real)(void *, void *);
+    static void *(*window_of)(const void *), *(*parent_of)(const void *);
+    /* QWindow::width()/height() are inline in Qt 5.5; geometry() returns a QRect
+     * (x1, y1, x2, y2) through a hidden result pointer passed before this. */
+    static void (*geometry_of)(int *, const void *);
+    static int logged;
+    if (!real) {
+        real = dlsym(NEXT, "_ZN19QQuickWindowPrivate9dirtyItemEP10QQuickItem");
+        window_of = dlsym(NEXT, "_ZNK10QQuickItem6windowEv");
+        parent_of = dlsym(NEXT, "_ZNK10QQuickItem10parentItemEv");
+        geometry_of = dlsym(NEXT, "_ZNK7QWindow8geometryEv");
+    }
+    if (logged < 600 && prof_on() && window_of && geometry_of) {
+        void *window = window_of(item);
+        int rect[4] = {0, 0, -1, -1};
+        if (window) geometry_of(rect, window);
+        int width = rect[2]-rect[0]+1, height = rect[3]-rect[1]+1;
+        if (logged < 40 || (height > 0 && height < 100)) {
+            struct nac_timespec now;
+            clock_gettime(1, &now);
+            logged++;
+            fprintf(stderr, "NAC_DIRTY ms=%ld window=%p %dx%d item=%s parent=%s\n", 
+                    now.sec*1000+now.nsec/1000000, window, width, height,
+                    qobject_class(item), qobject_class(parent_of ? parent_of(item) : 0));
+        }
+    }
+    if (real) real(self, item);
+}
+
+/* Who asks the status bar window to redraw: QQuickWindow::update() callers by
+ * library (profile only, at most 400 lines). */
+void _ZN12QQuickWindow6updateEv(void *window) {
+    static void (*real)(void *);
+    static int logged;
+    if (!real) real = dlsym(NEXT, "_ZN12QQuickWindow6updateEv");
+    if (logged < 400 && prof_on()) {
+        nac_dl_info info = {0, 0, 0, 0};
+        const void *caller = __builtin_return_address(0);
+        struct nac_timespec now;
+        clock_gettime(1, &now);
+        logged++;
+        dladdr(caller, &info);
+        fprintf(stderr, "NAC_UPDATE ms=%ld window=%p caller=%s+0x%lx sym=%s\n", now.sec*1000+now.nsec/1000000, window,
+                info.dli_fname ? info.dli_fname : "?", (unsigned long)((const char *)caller-(const char *)info.dli_fbase),
+                info.dli_sname ? info.dli_sname : "?");
+    }
+    if (real) real(window);
 }
 
 static long long cpu_ns(int clock) {

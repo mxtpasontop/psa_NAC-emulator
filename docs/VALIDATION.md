@@ -372,3 +372,7 @@ Profiling (`--profile`, HMI process, per 20 frames): softpipe ≈112 s CPU, draw
 - The same tap through the touch API opened Media from Radio's OPTIONS.
 - `egl_bridge.c` hooks `ScreenInformation::setTimeout`: Media's popups registered with 60000 now get `NAC_SCREEN_TIMEOUT_MS` (default 300000): `NAC_SCREEN_TIMEOUT_SCALED=300000 (firmware 60000)`, `updateAutoCloseTimer(): Timer for screen MEDIA_0006SkinLogic.qml started with interval 300000`. The options panel still closes: `ScreenManagerPrivate::sltShownTimeoutExpired` fires while the screen is still SHOWING, so a separate show deadline remains.
 - `egl_bridge.c` hooks `QTimer::start(5000)` from the status bar clock (TimeGroup) and the standby clock (CTimeHandler): `NAC_CLOCK_TICK_SCALED=60000 (firmware 5000)` twice. The status bar (hmi.3) still re-renders (48 to 139 frames in about 15 minutes), so these ticks are not the main redraw trigger.
+
+### Options panel stays open (run dirty2)
+
+Even with a 300 s auto-close the panel closed within a few minutes of a TCG run (the timer that fired was the auto-close timer; why it fired early is not known). `NAC_SCREEN_TIMEOUT_MS` now defaults to 0, the firmware's "no timeout" value, so no auto-close timer is created for app popups of 10 s or more: `NAC_SCREEN_TIMEOUT_SCALED=0 (firmware 60000)`. RADIO-MEDIA OPTIONS (media.2, zone 1) was still shown 6+ minutes after opening: `logs/screenshots/native-media-options-panel-stays.png`.
