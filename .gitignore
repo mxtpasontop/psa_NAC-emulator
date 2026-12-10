@@ -36,3 +36,4 @@ tools/git/
 guest/nac-fbcompd
 tools/qemu-fb/
 tools/msys64/
+guest/nac-key

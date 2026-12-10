@@ -153,30 +153,32 @@ static int called_from(const void *address, const char *library) {
 }
 
 /* Screen auto-close: each app's SMAdaptor::registerScreens() gives its popups
- * ScreenInformation::setTimeout(60000) (Media's RADIO-MEDIA OPTIONS panel,
- * MEDIA_0006, among them); libHmiScreenManager then closes the screen through
- * sltShownTimeoutExpired. Under TCG one interaction takes most of that minute,
- * so the panel closed under the user. Even 300000 (the most ScreenInformation
- * accepts) closed it within a few minutes of a TCG run, so timeouts of 10 s or
- * more set from an app's *HMILib become NAC_SCREEN_TIMEOUT_MS, default 0: no
- * auto-close timer at all (hasTimeout() is false); such popups close when the
- * user closes them. Short info popups (3 s, 7 s) and the ScreenManager's own
- * calls are unchanged. */
+ * ScreenInformation::setTimeout(<ms>) (Media's RADIO-MEDIA OPTIONS panel,
+ * MEDIA_0006, gets 60000; Audio's source list, AUDIO_0009, 7000);
+ * libHmiScreenManager then closes the screen through sltShownTimeoutExpired.
+ * Under TCG a screen can take most of that time just to appear, and even
+ * 300000 (the most ScreenInformation accepts) closed panels within minutes.
+ * For calls from the applications (not libHmiScreenManager itself):
+ *  - 10 s or more becomes NAC_SCREEN_TIMEOUT_MS, default 0: no auto-close
+ *    timer at all (hasTimeout() is false); the user closes the screen;
+ *  - shorter timeouts are multiplied by NAC_SCREEN_SHORT_FACTOR (default 10,
+ *    at most 300000 ms), so info popups still go away by themselves. */
 void _ZN5uifwk7screens17ScreenInformation10setTimeoutEi(void *self, int milliseconds) {
     void (*real)(void *, int) = dlsym(NEXT, "_ZN5uifwk7screens17ScreenInformation10setTimeoutEi");
-    if (milliseconds >= 10000 && called_from(__builtin_return_address(0), "HMILib")) {
-        int scaled = env_ms("NAC_SCREEN_TIMEOUT_MS", 0);
-        if (scaled > 300000) scaled = 300000;
-        static int reported;
-        if (!reported) {
-            reported = 1;
-            fprintf(stderr, "NAC_SCREEN_TIMEOUT_SCALED=%d (firmware %d)\n", scaled, milliseconds);
+    if (milliseconds > 0 && !called_from(__builtin_return_address(0), "libHmiScreenManager")) {
+        int scaled;
+        if (milliseconds >= 10000) {
+            scaled = env_ms("NAC_SCREEN_TIMEOUT_MS", 0);
+        } else {
+            long long factor = env_ms("NAC_SCREEN_SHORT_FACTOR", 10);
+            scaled = factor * milliseconds > 300000 ? 300000 : (int)(factor * milliseconds);
         }
+        if (scaled > 300000) scaled = 300000;
+        fprintf(stderr, "NAC_SCREEN_TIMEOUT_SCALED=%d (firmware %d)\n", scaled, milliseconds);
         milliseconds = scaled;
     }
     if (real) real(self, milliseconds);
 }
-
 /* Clock ticks: TimeGroup (status bar clock, libInternalApplicationGroupPlugin)
  * and CTimeHandler (standby clock, libHMIInternalApplication) both poll the
  * time with QTimer::start(5000) and emit their change signals on every tick,
@@ -248,6 +250,23 @@ int sigaction(int signal, const struct nac_sigaction *action, struct nac_sigacti
     return real(signal, action, old);
 }
 
+/* Apps that crash before HMIUtils installs its handler (Climate during start-
+ * up) printed only "Segmentation fault". Report those too: at load time, when
+ * no SIGSEGV handler exists yet, install segv_report once (SA_RESETHAND: after
+ * the report the default action applies and the faulting instruction re-runs
+ * and terminates the process as before). HMIUtils' later sigaction() replaces
+ * it through the wrapper above. */
+#define NAC_SA_RESETHAND 0x80000000
+__attribute__((constructor)) static void early_segv_report(void) {
+    int (*real)(int, const struct nac_sigaction *, struct nac_sigaction *) = dlsym(NEXT, "sigaction");
+    struct nac_sigaction current, mine;
+    char *raw = (char *)&mine;
+    if (!real || real(11, 0, &current) != 0 || (unsigned long)current.handler > 1) return;
+    for (unsigned i = 0; i < sizeof(mine); i++) raw[i] = 0;
+    mine.handler = segv_report;
+    mine.flags = NAC_SA_SIGINFO | NAC_SA_RESETHAND;
+    real(11, &mine, 0);
+}
 void (*signal(int number, void (*handler)(int)))(int) {
     void (*(*real)(int, void (*)(int)))(int) = dlsym(NEXT, "signal");
     if (number == 11 && (unsigned long)handler > 1) {
@@ -679,10 +698,10 @@ static int prof_on(void) {
     return prof_state==1;
 }
 
-/* With the profile on, log which QML items mark a short window (the 55-pixel
- * status bar) dirty: every dirty item costs a full softpipe frame. One line per
- * dirtyItem() call, at most 600 per process:
- *   NAC_DIRTY ms= window=WxH item=<class> parent=<class> */
+/* With the profile on, log which QML items mark a window dirty in steady state
+ * (every dirty item costs a full softpipe frame): one line per dirtyItem()
+ * call from 8 minutes after the first, at most 600 per process:
+ *   NAC_DIRTY ms= window=<pointer> WxH item=<class> parent=<class> */
 static const char *qobject_class(void *object) {
     static const char *(*class_name)(const void *);
     if (!object) return "-";
@@ -711,9 +730,14 @@ void _ZN19QQuickWindowPrivate9dirtyItemEP10QQuickItem(void *self, void *item) {
         int rect[4] = {0, 0, -1, -1};
         if (window) geometry_of(rect, window);
         int width = rect[2]-rect[0]+1, height = rect[3]-rect[1]+1;
-        if (logged < 40 || (height > 0 && height < 100)) {
-            struct nac_timespec now;
-            clock_gettime(1, &now);
+        /* Zone windows report a 0x0 geometry (offscreen), so log every window,
+         * from 8 minutes after the first call: steady state, not QML loading. */
+        static long first_ms;
+        struct nac_timespec now;
+        clock_gettime(1, &now);
+        long ms = now.sec*1000+now.nsec/1000000;
+        if (!first_ms) first_ms = ms;
+        if (ms-first_ms > 480000) {
             logged++;
             fprintf(stderr, "NAC_DIRTY ms=%ld window=%p %dx%d item=%s parent=%s\n", 
                     now.sec*1000+now.nsec/1000000, window, width, height,

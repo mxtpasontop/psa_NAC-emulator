@@ -45,7 +45,17 @@ BASE = Path(__file__).resolve().parents[1]
 WIDTH, HEIGHT = 800, 480
 # Native logs the page always offers (/tmp/nac-hmi-<name>.log in the guest;
 # "units" is the systemd stand-in). Apps that present windows are added.
-LOGS = ['display', 'master', 'framework', 'units']
+LOGS = ['display', 'master', 'framework', 'units', 'keys']
+# Hardware keys (guest/live.sh "k", guest-src/key.c): descriptor 0x10000 |
+# flux<<8 | press for the master's input commands, short press unless noted.
+KEYS = {'Menu': 108549,         # INFO_SOFT_KEY_OPEN_CAROUSEL_APPLICATION: home menu
+        'Radio-Media': 66309,   # INFO_FMUX_MEDIA
+        'Navigation': 65797,    # INFO_FMUX_NAV
+        'Telephone': 103173,    # INFO_SOFT_KEY_PHONE_MENU
+        'Settings': 105989,     # INFO_SOFT_KEY_SETTINGS_MENU
+        'Apps': 106757,         # INFO_SOFT_KEY_INTERNET_MENU (connected apps)
+        'Driving': 66053,       # INFO_FMUX_DRIVE
+        'Climate': 65541}       # INFO_FMUX_CLIMATE
 NAME = re.compile(r'[a-z]{1,24}')
 PROMPT = re.compile(r'(?:^|\n)#(?: |$)')
 BEGIN = re.compile(r'NAC_LIVE_(?:BEGIN ([a-z]{1,24})\.(\d{1,6})|FILE_BEGIN ([a-z]{1,24}))\n')
@@ -236,7 +246,8 @@ class Session:
                       for layer in self.layers.values()]
             apps = sorted({layer['app'] for layer in layers})
             return {'version': self.version, 'phase': self.phase, 'layers': layers,
-                    'apps': apps, 'logs': sorted(set(LOGS) | set(apps)), 'log': self.recent[-80:]}
+                    'apps': apps, 'logs': sorted(set(LOGS) | set(apps)), 'keys': list(KEYS),
+                    'log': self.recent[-80:]}
 
     # ---- touch -------------------------------------------------------------
     def target(self, x, y, hidden=(), app=None):
@@ -295,7 +306,7 @@ pre{background:#000;padding:8px;width:784px;height:180px;overflow:auto;font-size
 </style></head><body>
 <div id="bar"><b>NAC live</b><span id="phase"></span>
 <label>Touch target <select id="target"><option value="auto">auto (topmost)</option></select></label>
-<span id="logs">Log:</span><span id="last"></span></div>
+<span id="keys">Keys:</span> <span id="logs">Log:</span><span id="last"></span></div>
 <img id="screen" alt="" draggable="false">
 <div id="layers"></div>
 <pre id="log"></pre>
@@ -311,6 +322,8 @@ async function poll(){
     $('phase').textContent=s.phase+' | '+layers.filter(l=>l.visible).length+' windows shown';
     $('log').textContent=s.log.join('\\n');
     sync($('target'),s.apps,a=>{const o=document.createElement('option');o.value=a;o.textContent=a;o.dataset.key=a;return o});
+    sync($('keys'),s.keys,a=>{const b=document.createElement('button');b.textContent=a;b.dataset.key=a;
+      b.onclick=()=>fetch('/key',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({key:a})});return b});
     sync($('logs'),s.logs,a=>{const b=document.createElement('button');b.textContent=a;b.dataset.key=a;
       b.onclick=()=>fetch('/log',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({app:a})});return b});
     $('layers').innerHTML='';
@@ -383,6 +396,10 @@ def serve(session, port):
                         raise ValueError(app)
                     command = 'l' if self.path == '/log' else 'f'
                     return self.reply(json.dumps({'sent': session.send(f'{command} {app}')}).encode(), 'application/json')
+                if self.path == '/key':
+                    # A hardware key by name (KEYS), injected by guest/live.sh.
+                    descriptor = KEYS[body['key']]
+                    return self.reply(json.dumps({'sent': session.send(f'k {descriptor}')}).encode(), 'application/json')
                 if self.path != '/touch':
                     return self.reply(b'not found', 'text/plain', 404)
                 kind, target = body['kind'], body.get('target', 'auto')

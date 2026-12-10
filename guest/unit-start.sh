@@ -49,8 +49,15 @@ start_unit() {
         echo "NAC_UNIT_SKIPPED=$unit (no binary $binary)"
         return 0
     fi
-    echo "NAC_UNIT_APP=$unit name=$name binary=$binary"
-    nac_start_app "$name" "$binary"
+    # The unit's Environment= and WorkingDirectory= as systemd applies them
+    # (plain NAME=value words in these units; quotes are dropped).
+    environment=$(sed -n 's/^Environment=//p' "$file" | tr -d '"' | tr '\n' ' ')
+    directory=$(sed -n 's/^WorkingDirectory=//p' "$file" | head -n 1)
+    echo "NAC_UNIT_APP=$unit name=$name binary=$binary env=$environment"
+    (
+        [ -n "$directory" ] && cd "$directory" 2>/dev/null
+        NAC_APP_ENV=$environment nac_start_app "$name" "$binary"
+    )
 }
 
 luc_config() {
@@ -60,6 +67,18 @@ luc_config() {
             echo "NAC_UNIT_SKIPPED=luc@$config (background scenario)"; return 0 ;;
     esac
     path=$config_dir/$config
+    # Hard keys without a luc config here: on the unit their applications are
+    # already running (climate and drive are WantedBy=unfocussed.target), so
+    # start the application the key belongs to (HK<flux>_PRESS<press>).
+    if [ ! -f "$path" ]; then
+        case "$config" in
+            HK0_PRESS*) start_unit ovip-sys-veh-climate.service; return 0 ;;
+            HK2_PRESS*) start_unit ovip-sys-veh-drive-app.service; return 0 ;;
+            HK4_PRESS*) start_unit ovip-sys-conn-internet-app.service; return 0 ;;
+            HK5_PRESS*) start_unit ovip-sys-hmi-settings.service; return 0 ;;
+            HK6_PRESS*) start_unit ovip-sys-conn-phone-app.service; return 0 ;;
+        esac
+    fi
     if [ ! -f "$path" ]; then
         echo "NAC_UNIT_SKIPPED=luc@$config (no config)"
         return 0

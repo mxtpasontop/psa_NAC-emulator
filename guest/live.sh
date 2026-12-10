@@ -12,6 +12,8 @@
 #                                      ("units": systemd stand-in log)
 #         f <app>                      whole log, as "NAC_LIVE_FILE_BEGIN <app>",
 #                                      gzip+base64, "NAC_LIVE_FILE_END"
+#         k <descriptor>               hardware key for the master (nac-key), sent
+#                                      as the internal application; log: "keys"
 #         q                            end the bridge
 stty -echo 2>/dev/null
 # Nothing else may write to the console while frames stream: stop the master
@@ -70,6 +72,15 @@ while read -r line; do
             echo "$3" >"/tmp/nac-live/$2.target" ;;
         l\ *) case "${line#l }" in ''|*[!a-z]*) ;; *) echo "${line#l }" >/tmp/nac-live-logreq ;; esac ;;
         f\ *) case "${line#f }" in ''|*[!a-z]*) ;; *) echo "${line#f }" >/tmp/nac-live-filereq ;; esac ;;
+        k\ *)
+            descriptor=${line#k }
+            case "$descriptor" in ''|*[!0-9]*) continue ;; esac
+            # The internal application's broker id is "-<pid>-1".
+            pid=$(grep -o 'allocateBroker( "HMI InternalApp-[0-9]*' /tmp/nac-hmi-master.log 2>/dev/null |
+                  tail -n 1 | grep -o '[0-9]*$')
+            [ -n "$pid" ] || { echo "NAC_KEY_NO_CLIENT $descriptor" >>/tmp/nac-hmi-keys.log; continue; }
+            DBUS_SYSTEM_BUS_ADDRESS=unix:path=/run/dbus/system_bus_socket \
+                /tmp/nac/nac-key "-$pid-1" "$descriptor" >>/tmp/nac-hmi-keys.log 2>&1 & ;;
     esac
 done
 kill "$streamer" 2>/dev/null

@@ -40,6 +40,8 @@ nac_live_env() {
 
 # Start a native application the way its unit does (same environment), with
 # minimalegl and the capture bridge in place of Wayland. Each name starts once.
+# NAC_APP_ENV: the unit's own Environment= words (NAME=value ...), which
+# override the defaults above (e.g. QML2_IMPORT_PATH=.../Wave2 for Climate).
 nac_start_app() {
     name=$1
     shift
@@ -51,7 +53,7 @@ nac_start_app() {
     start_native "$name" software_display /bin/busybox env \
         QML2_IMPORT_PATH=/usr/lib/qt5/qml/Wave1 \
         QT_PLUGIN_PATH=/usr/lib/ovip/AppFwk/Core:/usr/lib/ovip/AppFwk/Domains:/usr/lib/ovip/UIFramework \
-        HOME=/home/root XDG_RUNTIME_DIR=/tmp QSG_RENDER_LOOP=basic \
+        HOME=/home/root XDG_RUNTIME_DIR=/tmp $NAC_APP_ENV QSG_RENDER_LOOP=basic \
         NAC_EGL_CAPTURE=/tmp/nac-$name.ppm NAC_EGL_CAPTURE_FIRST_VISIBLE=/tmp/nac-$name-first.ppm \
         NAC_EGL_CAPTURE_SERIES=/tmp/nac-series-$name \
         NAC_QT_NATIVE_INTERFACE_FALLBACK=1 $(nac_live_env "$name") LD_PRELOAD=/tmp/nac/libNacEglBridge.so \
