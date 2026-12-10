@@ -387,3 +387,4 @@ The guest clock ran many times faster than real time. Under stock QEMU the boot 
 - Live run `clockfix1` (`--qemu-display --profile`): Radio's main screen visible 3.5 minutes after start (about 10 minutes before). The status bar drew 6 frames in about 8 minutes (40+ before), so no NAC_PROF interval completed.
 - Tapping OPTIONS showed RADIO-MEDIA OPTIONS 55 s later, including Media's cold start (about 4 minutes before); the panel's back arrow closed it in 6 s. `logs/screenshots/clockfix-radio.png`, `logs/screenshots/clockfix-options.png` (icons still loading).
 - The earlier "-smp 4 makes the clock 18x fast" observation was this bug, not SMP.
+- `--smp 4` with the fixed clock (run `smp4-clockfix`): 4 processors, no RCU stalls, clock at 3 MHz. Radio after 3.0 minutes (3.5 with one core); OPTIONS showed the panel after 30 s (55 s) and the back arrow closed it in 4 s (6 s). `live.py` now defaults to `--smp 4`.

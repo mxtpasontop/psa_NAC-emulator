@@ -423,8 +423,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--overlay', type=Path, default=BASE/'guest/overlays/main-screen')
     parser.add_argument('--port', type=int, default=8765)
-    parser.add_argument('--smp', type=int, choices=range(1, 5), default=1,
-                        help='Emulated i.MX6 cores (1-4). Above 1 the guest clock runs ~18x fast under TCG and firmware timeouts fire early')
+    parser.add_argument('--smp', type=int, choices=range(1, 5), default=4,
+                        help='Emulated i.MX6 cores (1-4, the board maximum); each runs on its own host thread')
     parser.add_argument('--name', default='live')
     parser.add_argument('--renderer', choices=['softpipe', 'llvmpipe'], default='softpipe',
                         help='Mesa software rasterizer for the apps (llvmpipe JIT-compiles shaders)')
