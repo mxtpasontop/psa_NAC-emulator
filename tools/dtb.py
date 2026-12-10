@@ -2,7 +2,10 @@
 import struct
 
 
-def modify(blob, transform, additions=None):
+def modify(blob, transform, additions=None, children=None):
+    """Rewrite properties with transform(path, name, value) (None drops one), add
+    properties ({path: {name: bytes}}) and append child nodes
+    ({path: [(name, {prop: bytes}, [subnodes])]}) at the end of a node."""
     if len(blob) < 40:
         raise ValueError('Truncated FDT header')
     header = struct.unpack_from('>10I', blob)
@@ -24,6 +27,20 @@ def modify(blob, transform, additions=None):
     def padded(value):
         output.extend(value)
         output.extend(b'\0' * (-len(value) % 4))
+    def prop(key, value):
+        encoded = key.encode()+b'\0'
+        offset = strings.find(encoded)
+        if offset < 0 or (offset and strings[offset-1] != 0):
+            offset = len(strings)
+            strings.extend(encoded)
+        word(3); word(len(value)); word(offset); padded(value)
+    def node(name, props, subnodes):
+        word(1); padded(name.encode()+b'\0')
+        for key, value in props.items():
+            prop(key, value)
+        for child in subnodes:
+            node(*child)
+        word(2)
     while True:
         if pos+4 > struct_end:
             raise ValueError('Truncated FDT structure')
@@ -39,12 +56,9 @@ def modify(blob, transform, additions=None):
             if not stack:
                 raise ValueError('Unbalanced FDT node')
             for key, value in (additions or {}).get('/'.join(stack), {}).items():
-                encoded = key.encode()+b'\0'
-                offset = strings.find(encoded)
-                if offset < 0:
-                    offset = len(strings)
-                    strings.extend(encoded)
-                word(3); word(len(value)); word(offset); padded(value)
+                prop(key, value)
+            for child in (children or {}).get('/'.join(stack), []):
+                node(*child)
             stack.pop(); word(2)
         elif token == 3:
             if not stack or pos+8 > struct_end:
@@ -107,13 +121,46 @@ def headless(blob):
     })
 
 
+def cells(*values):
+    return b''.join(struct.pack('>I', value) for value in values)
+
+
+# 800x480 panel for the LCDIF scanout that the patched QEMU maps at the IPU1
+# address (patches/qemu-11.1.0-imx6-lcdif.patch). mxsfb needs all three clocks
+# and only starts when the fixed clock already equals the panel pixel clock.
+LCDIF_CLOCK, LCDIF_DISPLAY, LCDIF_TIMING = 0x100, 0x101, 0x102
+PIXEL_CLOCK = 33000000
+
+
+def lcdif(blob):
+    """Add an mxsfb (fsl,imx28-lcdif) framebuffer node to a headless tree."""
+    timing = {'phandle': cells(LCDIF_TIMING), 'clock-frequency': cells(PIXEL_CLOCK),
+              'hactive': cells(800), 'vactive': cells(480),
+              'hfront-porch': cells(40), 'hback-porch': cells(88), 'hsync-len': cells(48),
+              'vfront-porch': cells(13), 'vback-porch': cells(32), 'vsync-len': cells(3)}
+    display = ('display', {'phandle': cells(LCDIF_DISPLAY), 'bits-per-pixel': cells(32), 'bus-width': cells(24)},
+               [('display-timings', {'native-mode': cells(LCDIF_TIMING)}, [('timing0', timing, [])])])
+    controller = ('lcdif@02400000', {
+        'compatible': b'fsl,imx28-lcdif\0', 'reg': cells(0x02400000, 0x4000),
+        'interrupts': cells(0, 6, 4),
+        'clocks': cells(LCDIF_CLOCK, LCDIF_CLOCK, LCDIF_CLOCK),
+        'clock-names': b'pix\0axi\0disp_axi\0',
+        'pinctrl-names': b'default\0', 'pinctrl-0': b'',
+        'display': cells(LCDIF_DISPLAY), 'status': b'okay\0'}, [display])
+    clock = ('lcdif_clk', {'compatible': b'fixed-clock\0', '#clock-cells': cells(0),
+                           'clock-frequency': cells(PIXEL_CLOCK), 'phandle': cells(LCDIF_CLOCK)}, [])
+    return modify(blob, lambda path, name, value: value, children={'/clocks': [clock], '/soc': [controller]})
+
+
 if __name__ == '__main__':
     from pathlib import Path
     import argparse
     parser = argparse.ArgumentParser(description='Make a headless experimental NAC device tree')
     parser.add_argument('source', type=Path)
     parser.add_argument('output', type=Path)
+    parser.add_argument('--lcdif', action='store_true', help='Add the LCDIF framebuffer node (patched QEMU only)')
     args = parser.parse_args()
     if args.source.resolve() == args.output.resolve():
         parser.error('Keep the original DTB: source and output must differ')
-    args.output.write_bytes(headless(args.source.read_bytes()))
+    blob = headless(args.source.read_bytes())
+    args.output.write_bytes(lcdif(blob) if args.lcdif else blob)

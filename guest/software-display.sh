@@ -2,7 +2,15 @@
 software_display() (
     export LD_LIBRARY_PATH=/tmp/nac-mesa-client
     export LIBGL_DRIVERS_PATH=/tmp/nac/mesa/dri
-    export EGL_PLATFORM=x11 DISPLAY=:0 LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=softpipe
+    # An overlay may ship /tmp/nac/gallium-driver (softpipe or llvmpipe). llvmpipe
+    # JIT-compiles shaders with the bundled LLVM 3.8; LP_NUM_THREADS=0 rasterizes
+    # on the calling thread (one emulated core).
+    driver=softpipe
+    [ -f /tmp/nac/gallium-driver ] && read -r driver </tmp/nac/gallium-driver
+    case "$driver" in llvmpipe|softpipe) ;; *) driver=softpipe ;; esac
+    export EGL_PLATFORM=x11 DISPLAY=:0 LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER="$driver" LP_NUM_THREADS=0
+    # Overlay flag /tmp/nac/gl-profile: NAC_PROF lines in each app log (egl_bridge.c).
+    [ -f /tmp/nac/gl-profile ] && export NAC_GL_PROFILE=1
     exec "$@"
 )
 

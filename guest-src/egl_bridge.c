@@ -600,12 +600,79 @@ static void capture_surface(void *display, void *surface, const char *path, cons
     free(pixels);
 }
 
+/* Opt-in profile (NAC_GL_PROFILE=1): where does an app's CPU time go? GL work
+ * is timed in thread CPU time per category; every 20 swaps one line compares it
+ * with the process CPU time since the previous line:
+ *   NAC_PROF pid frames cpu draw upload shader publish swap   (milliseconds)
+ * "draw" is glDrawElements, glDrawArrays and glClear (softpipe/llvmpipe rasterize there), "publish" is
+ * our own readback + live file write; the rest of cpu is Qt/QML/JS/app logic. */
+enum { PROF_DRAW, PROF_UPLOAD, PROF_SHADER, PROF_PUBLISH, PROF_SWAP, PROF_COUNT };
+static long long prof_ns[PROF_COUNT];
+static int prof_state;  /* 0 unknown, 1 on, 2 off */
+
+static int prof_on(void) {
+    if (!prof_state) {
+        const char *value=getenv("NAC_GL_PROFILE");
+        prof_state=value && *value && *value!='0' ? 1 : 2;
+    }
+    return prof_state==1;
+}
+
+static long long cpu_ns(int clock) {
+    struct nac_timespec now;
+    clock_gettime(clock,&now);  /* 2 PROCESS_CPUTIME, 3 THREAD_CPUTIME */
+    return (long long)now.sec*1000000000LL+now.nsec;
+}
+
+#define PROF_CALL(category, call) do { \
+    if (prof_on()) { long long prof_start=cpu_ns(3); call; \
+        __sync_fetch_and_add(&prof_ns[category], cpu_ns(3)-prof_start); } \
+    else { call; } } while (0)
+
+static void prof_frame(void) {
+    static unsigned frames;
+    static long long last_cpu;
+    if (!prof_on() || ++frames%20) return;
+    long long cpu=cpu_ns(2), ms[PROF_COUNT];
+    for (int i=0;i<PROF_COUNT;i++) ms[i]=__sync_lock_test_and_set(&prof_ns[i],0)/1000000;
+    extern int getpid(void);
+    fprintf(stderr,"NAC_PROF pid=%d frames=%u cpu=%lld draw=%lld upload=%lld shader=%lld publish=%lld swap=%lld\n",
+            getpid(),frames,(cpu-last_cpu)/1000000,ms[PROF_DRAW],ms[PROF_UPLOAD],ms[PROF_SHADER],
+            ms[PROF_PUBLISH],ms[PROF_SWAP]);
+    last_cpu=cpu;
+}
+
+#define GL_FORWARD(name, category, params, args) \
+    void name params { \
+        static void (*real) params; \
+        if (!real) real=dlsym(NEXT,#name); \
+        if (real) PROF_CALL(category, real args); \
+    }
+GL_FORWARD(glDrawElements, PROF_DRAW, (unsigned mode, int count, unsigned type, const void *indices), (mode,count,type,indices))
+GL_FORWARD(glDrawArrays, PROF_DRAW, (unsigned mode, int first, int count), (mode,first,count))
+GL_FORWARD(glClear, PROF_DRAW, (unsigned mask), (mask))
+GL_FORWARD(glTexImage2D, PROF_UPLOAD, (unsigned target, int level, int internal, int width, int height, int border,
+           unsigned format, unsigned type, const void *pixels), (target,level,internal,width,height,border,format,type,pixels))
+GL_FORWARD(glTexSubImage2D, PROF_UPLOAD, (unsigned target, int level, int x, int y, int width, int height,
+           unsigned format, unsigned type, const void *pixels), (target,level,x,y,width,height,format,type,pixels))
+GL_FORWARD(glCompileShader, PROF_SHADER, (unsigned shader), (shader))
+GL_FORWARD(glLinkProgram, PROF_SHADER, (unsigned program), (program))
+
+static unsigned real_swap(void *display, void *surface) {
+    static unsigned (*swap)(void *,void *);
+    if (!swap) swap=dlsym(NEXT,"eglSwapBuffers");
+    unsigned result=0;
+    if (swap) PROF_CALL(PROF_SWAP, result=swap(display,surface));
+    prof_frame();
+    return result;
+}
+
 unsigned eglSwapBuffers(void *display, void *surface) {
-    unsigned (*swap)(void *,void *)=dlsym(NEXT,"eglSwapBuffers");
     const char *path=getenv("NAC_EGL_CAPTURE");
     static unsigned swaps;
     static int capture_busy;
     static int live_busy;
+    long long publish_start=prof_on() ? cpu_ns(3) : 0;
     if (live_prefix() && surface && surface==screen_surface) {
         /* Present the window whose own pbuffer is current; a frame drawn on
          * the shared screen surface (no window known) is published as a
@@ -639,5 +706,6 @@ unsigned eglSwapBuffers(void *display, void *surface) {
             __sync_lock_release(&capture_busy);
         }
     }
-    return swap ? swap(display,surface) : 0;
+    if (publish_start) __sync_fetch_and_add(&prof_ns[PROF_PUBLISH], cpu_ns(3)-publish_start);
+    return real_swap(display,surface);
 }

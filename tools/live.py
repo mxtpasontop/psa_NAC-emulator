@@ -400,7 +400,7 @@ def serve(session, port):
     return server
 
 
-def build_image(overlay):
+def build_image(overlay, renderer='softpipe', profile=False, fbcomp=False):
     image = BASE/'images/live.cpio.gz'
     base = BASE/'images/render.cpio.gz'
     if not base.is_file():
@@ -410,6 +410,11 @@ def build_image(overlay):
         shutil.copytree(overlay, payload)
         (payload/'live').write_text('enable\n')
         (payload/'unitd').write_text('enable\n')
+        (payload/'gallium-driver').write_text(renderer+'\n')
+        if profile:
+            (payload/'gl-profile').write_text('enable\n')
+        if fbcomp:
+            (payload/'fbcomp').write_text('enable\n')
         image.write_bytes(pack(gzip.decompress(base.read_bytes()), payload))
     return image
 
@@ -421,6 +426,14 @@ def main():
     parser.add_argument('--smp', type=int, choices=range(1, 5), default=1,
                         help='Emulated i.MX6 cores (1-4). Above 1 the guest clock runs ~18x fast under TCG and firmware timeouts fire early')
     parser.add_argument('--name', default='live')
+    parser.add_argument('--renderer', choices=['softpipe', 'llvmpipe'], default='softpipe',
+                        help='Mesa software rasterizer for the apps (llvmpipe JIT-compiles shaders)')
+    parser.add_argument('--profile', action='store_true',
+                        help='Apps log NAC_PROF lines: CPU time in GL draw/upload/shader/publish/swap vs total')
+    parser.add_argument('--qemu-display', action='store_true',
+                        help="Show the screen in QEMU's own window: needs"
+                             ' the LCDIF-patched QEMU in tools/qemu-fb '
+                             '(patches/qemu-11.1.0-imx6-lcdif.patch) and images/board-lcdif.dtb (tools/dtb.py --lcdif)')
     parser.add_argument('--no-window', action='store_true', help='Do not open the desktop window (browser page only)')
     parser.add_argument('--boot-seconds', type=int, default=180)
     parser.add_argument('--command-timeout', type=int, default=300)
@@ -435,7 +448,14 @@ def main():
         parser.error('Run prepare.py --rootfs to create images/rootfs-sd.img')
     logs = BASE/'logs'
     logs.mkdir(exist_ok=True)
-    initrd = build_image(args.overlay)
+    qemu, dtb, display = BASE/'tools/qemu/qemu-system-arm.exe', BASE/'images/board-headless.dtb', ['-display', 'none']
+    if args.qemu_display:
+        qemu, dtb, display = BASE/'tools/qemu-fb/qemu-system-arm.exe', BASE/'images/board-lcdif.dtb', ['-display', 'sdl']
+        for needed in (qemu, dtb):
+            if not needed.is_file():
+                parser.error(f'--qemu-display needs {needed}')
+        args.no_window = True  # QEMU's window replaces the desktop window
+    initrd = build_image(args.overlay, args.renderer, args.profile, args.qemu_display)
     log = logs/f'{args.name}-serial.log'
     log.write_text('')
     session = Session(log)
@@ -449,13 +469,13 @@ def main():
     with socket.socket() as probe:
         probe.bind(('127.0.0.1', 0))
         console_port = probe.getsockname()[1]
-    command = [str(BASE/'tools/qemu/qemu-system-arm.exe'),
+    command = [str(qemu),
         '-M', 'sabrelite', '-accel', 'tcg,thread=multi', '-smp', str(args.smp), '-m', '1G',
         '-device', 'loader,addr=0x02098000,data=0x349,data-len=4',
-        '-display', 'none', '-monitor', 'none',
+        *display, '-monitor', 'none',
         '-chardev', f'socket,id=console,host=127.0.0.1,port={console_port},server=on,wait=on',
         '-serial', 'chardev:console', '-nic', 'none',
-        '-kernel', str(BASE/'images/zImage'), '-dtb', str((BASE/'images/board-headless.dtb').resolve()),
+        '-kernel', str(BASE/'images/zImage'), '-dtb', str(dtb.resolve()),
         '-initrd', str(initrd.resolve()),
         '-append', 'console=ttymxc0,115200 earlyprintk debug ignore_loglevel clk_ignore_unused nowatchdog rdinit=/bin/sh',
         '-drive', f'file={card},if=none,id=nacroot,format=raw,snapshot=on',

@@ -29,6 +29,16 @@ fi
 # surface's zone and position from the console logger.
 if [ -f /tmp/nac/live ]; then
     mkdir -p /tmp/nac-live /tmp/nac-zones
+    # QEMU-visible display (patched QEMU + tools/dtb.py --lcdif): composite the
+    # published windows into mxsfb's /dev/fb0 as well.
+    if [ -f /tmp/nac/fbcomp ]; then
+        if [ -c /dev/fb0 ]; then
+            /tmp/nac/nac-fbcompd /tmp/nac-live /dev/fb0 >/tmp/nac-fbcompd.log 2>&1 &
+            echo NAC_FBCOMPD_STARTED=$!
+        else
+            echo NAC_FBCOMPD_NO_FB0; dmesg | grep -i -E 'mxsfb|lcdif' | tail -n 5
+        fi
+    fi
     modprobe evdev && modprobe uinput || echo NAC_TOUCH_MODULES_FAILED
     rm -f /tmp/nac-touch.fifo && mkfifo /tmp/nac-touch.fifo
     # Read-write open keeps the FIFO alive between host writers.

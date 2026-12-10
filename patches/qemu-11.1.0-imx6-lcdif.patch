@@ -1,0 +1,64 @@
+diff --git a/hw/arm/fsl-imx6.c b/hw/arm/fsl-imx6.c
+index eec9673..49fc751 100644
+--- a/hw/arm/fsl-imx6.c
++++ b/hw/arm/fsl-imx6.c
+@@ -102,6 +102,8 @@ static void fsl_imx6_init(Object *obj)
+ 
+     object_initialize_child(obj, "eth", &s->eth, TYPE_IMX_ENET);
+ 
++    object_initialize_child(obj, "lcdif", &s->lcdif, TYPE_IMX6UL_LCDIF);
++
+     object_initialize_child(obj, "pcie", &s->pcie, TYPE_DESIGNWARE_PCIE_HOST);
+     object_initialize_child(obj, "pcie4-msi-irq", &s->pcie4_msi_irq,
+                             TYPE_OR_IRQ);
+@@ -415,6 +417,18 @@ static void fsl_imx6_realize(DeviceState *dev, Error **errp)
+     sysbus_connect_irq(SYS_BUS_DEVICE(&s->eth), 1,
+                        qdev_get_gpio_in(gic, FSL_IMX6_ENET_MAC_1588_IRQ));
+ 
++    /*
++     * NAC emulator: an i.MX LCDIF (mxsfb) scanout where the unmodelled IPU1
++     * lives, so a guest device-tree node "fsl,imx28-lcdif" at 0x02400000
++     * (IRQ 6) gives a framebuffer that QEMU's display window shows.
++     */
++    if (!sysbus_realize(SYS_BUS_DEVICE(&s->lcdif), errp)) {
++        return;
++    }
++    sysbus_mmio_map(SYS_BUS_DEVICE(&s->lcdif), 0, FSL_IMX6_IPU_1_ADDR);
++    sysbus_connect_irq(SYS_BUS_DEVICE(&s->lcdif), 0,
++                       qdev_get_gpio_in(gic, FSL_IMX6_IPU1_SYNC_IRQ));
++
+     /*
+      * SNVS
+      */
+diff --git a/hw/arm/Kconfig b/hw/arm/Kconfig
+index 82e0bc2..5b0d378 100644
+--- a/hw/arm/Kconfig
++++ b/hw/arm/Kconfig
+@@ -524,6 +524,7 @@ config FSL_IMX6
+     select CAN_FLEXCAN
+     select WDT_IMX2
+     select PL310  # cache controller
++    select IMX6UL_LCDIF  # NAC emulator scanout
+     select PCI_EXPRESS_DESIGNWARE
+     select SDHCI
+     select USB_CHIPIDEA
+diff --git a/include/hw/arm/fsl-imx6.h b/include/hw/arm/fsl-imx6.h
+index 376deea..fe9f2c9 100644
+--- a/include/hw/arm/fsl-imx6.h
++++ b/include/hw/arm/fsl-imx6.h
+@@ -30,6 +30,7 @@
+ #include "hw/sd/sdhci.h"
+ #include "hw/ssi/imx_spi.h"
+ #include "hw/net/imx_fec.h"
++#include "hw/display/imx6ul_lcdif.h"
+ #include "hw/net/flexcan.h"
+ #include "hw/usb/chipidea.h"
+ #include "hw/usb/imx-usb-phy.h"
+@@ -76,6 +77,7 @@ struct FslIMX6State {
+     IMXUSBPHYState     usbphy[FSL_IMX6_NUM_USB_PHYS];
+     ChipideaState      usb[FSL_IMX6_NUM_USBS];
+     IMXFECState        eth;
++    IMX6ULLCDIFState   lcdif;  /* NAC emulator: scanout at the IPU1 address */
+     FlexcanState       flexcan[FSL_IMX6_NUM_CANS];
+     DesignwarePCIEHost pcie;
+     OrIRQState         pcie4_msi_irq;
