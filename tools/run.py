@@ -1,4 +1,4 @@
-﻿"""Run a bounded NAC boot diagnostic using QEMU TCG software emulation."""
+"""Run a bounded NAC boot diagnostic using QEMU TCG software emulation."""
 from pathlib import Path
 import argparse
 import base64
@@ -11,6 +11,7 @@ import subprocess
 import time
 from frames import read_frame, read_qt_quick_frame, png_bytes
 from hmi_report import summarize as summarize_hmi, summarize_display
+from qemu_path import qemu_exe
 
 BASE = Path(__file__).resolve().parents[1]
 
@@ -72,7 +73,7 @@ def main():
             console_sock.bind(('127.0.0.1', 0))
             console_port = console_sock.getsockname()[1]
     serial = logs/f'{args.name}-serial.log'
-    command = [str(BASE/'tools/qemu/qemu-system-arm.exe'),
+    command = [str(qemu_exe()),
         '-M', 'sabrelite', '-accel', 'tcg,thread=multi', '-smp', '1', '-m', '1G',
         '-device', 'loader,addr=0x02098000,data=0x349,data-len=4',
         '-display', 'none', '-monitor', 'none', '-S',

@@ -376,3 +376,14 @@ Profiling (`--profile`, HMI process, per 20 frames): softpipe ≈112 s CPU, draw
 ### Options panel stays open (run dirty2)
 
 Even with a 300 s auto-close the panel closed within a few minutes of a TCG run (the timer that fired was the auto-close timer; why it fired early is not known). `NAC_SCREEN_TIMEOUT_MS` now defaults to 0, the firmware's "no timeout" value, so no auto-close timer is created for app popups of 10 s or more: `NAC_SCREEN_TIMEOUT_SCALED=0 (firmware 60000)`. RADIO-MEDIA OPTIONS (media.2, zone 1) was still shown 6+ minutes after opening: `logs/screenshots/native-media-options-panel-stays.png`.
+
+## Guest clock fix: GPT at the vendor kernel's 3 MHz (run clockfix1)
+
+The guest clock ran many times faster than real time. Under stock QEMU the boot log's kernel time ran about 96x wall time during early boot; in a live run the internal app's 60 s clock tick arrived every ~4.6 s of wall time (about 13x), and CLOCK_MONOTONIC once jumped 85 minutes in a 20-minute run. Cause (`-trace imx_gpt_set_freq,imx_gpt_write`): the vendor kernel writes GPT `CR <- 0x289` (clock source 2, ipg_clk_highfreq, prescaler 0), which QEMU runs at 66 MHz, while the kernel takes the rate as 3 MHz (`sched_clock: 32 bits at 3000kHz`; its boot check `GPT::CR/PR ... expected = 00000349` shows it expects the bootloader's 24 MHz/8 setup). Every guest timer fired 20x+ too often, which (a) swamped the guest with timer interrupts, (b) made firmware timeouts expire early, and (c) made the status bar's minute clock re-render continuously.
+
+`patches/qemu-11.1.0-imx6-lcdif.patch` now maps the i.MX6 GPT's clock source 2 to the 3 MHz reference/8 clock. `tools/qemu_path.py` makes `run.py` and `live.py` use `tools/qemu-fb` when it exists (a warning names the clock problem otherwise).
+
+- Boot probe: kernel/wall ratio 1.22 with the patched build vs 96.5 with stock QEMU over the same stretch of boot.
+- Live run `clockfix1` (`--qemu-display --profile`): Radio's main screen visible 3.5 minutes after start (about 10 minutes before). The status bar drew 6 frames in about 8 minutes (40+ before), so no NAC_PROF interval completed.
+- Tapping OPTIONS showed RADIO-MEDIA OPTIONS 55 s later, including Media's cold start (about 4 minutes before); the panel's back arrow closed it in 6 s. `logs/screenshots/clockfix-radio.png`, `logs/screenshots/clockfix-options.png` (icons still loading).
+- The earlier "-smp 4 makes the clock 18x fast" observation was this bug, not SMP.

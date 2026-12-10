@@ -62,3 +62,20 @@ index 376deea..fe9f2c9 100644
      FlexcanState       flexcan[FSL_IMX6_NUM_CANS];
      DesignwarePCIEHost pcie;
      OrIRQState         pcie4_msi_irq;
+--- a/hw/timer/imx_gpt.c	2026-12-10 12:56:56.210115700 +0100
++++ b/hw/timer/imx_gpt.c	2026-12-10 12:56:56.270427500 +0100
+@@ -97,7 +97,13 @@
+ static const IMXClk imx6_gpt_clocks[] = {
+     CLK_NONE,      /* 000 No clock source */
+     CLK_IPG,       /* 001 ipg_clk, 532MHz*/
+-    CLK_IPG_HIGH,  /* 010 ipg_clk_highfreq */
++    /*
++     * NAC: the PSA NAC vendor kernel (3.10.53, Mentor) runs the GPT from
++     * ipg_clk_highfreq but takes its rate from the gpt_3m clock (3 MHz, as
++     * the bootloader configures the board). At QEMU's 66 MHz perclk the
++     * guest clock ran up to 22x fast and every firmware timer fired early.
++     */
++    CLK_HIGH_DIV,  /* 010 ipg_clk_highfreq (3 MHz, see above) */
+     CLK_EXT,       /* 011 External clock */
+     CLK_32k,       /* 100 ipg_clk_32k */
+     CLK_HIGH_DIV,  /* 101 reference clock / 8 */

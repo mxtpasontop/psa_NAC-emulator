@@ -448,7 +448,8 @@ def main():
         parser.error('Run prepare.py --rootfs to create images/rootfs-sd.img')
     logs = BASE/'logs'
     logs.mkdir(exist_ok=True)
-    qemu, dtb, display = BASE/'tools/qemu/qemu-system-arm.exe', BASE/'images/board-headless.dtb', ['-display', 'none']
+    from qemu_path import qemu_exe
+    qemu, dtb, display = qemu_exe(), BASE/'images/board-headless.dtb', ['-display', 'none']
     if args.qemu_display:
         # The USB tablet makes QEMU's window an absolute pointer, so clicks are not
         # grabbed; qemu_touch turns them into guest touches.
