@@ -33,7 +33,8 @@ if [ -f /tmp/nac/live ]; then
     # published windows into mxsfb's /dev/fb0 as well.
     if [ -f /tmp/nac/fbcomp ]; then
         if [ -c /dev/fb0 ]; then
-            /tmp/nac/nac-fbcompd /tmp/nac-live /dev/fb0 >/tmp/nac-fbcompd.log 2>&1 &
+            # Log name lets the live channel fetch it: "l fbcompd" / "f fbcompd".
+            /tmp/nac/nac-fbcompd /tmp/nac-live /dev/fb0 >/tmp/nac-hmi-fbcompd.log 2>&1 &
             echo NAC_FBCOMPD_STARTED=$!
         else
             echo NAC_FBCOMPD_NO_FB0; dmesg | grep -i -E 'mxsfb|lcdif' | tail -n 5

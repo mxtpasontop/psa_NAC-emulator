@@ -166,6 +166,16 @@ static void compose(unsigned char *fb, int line_length, int red_shift, int blue_
     }
 }
 
+/* One line per 20 compositions: which windows are stacked, bottom to top. */
+static void report(void) {
+    static unsigned compositions;
+    if (++compositions%20 && compositions>3) return;
+    printf("NAC_FBCOMPD_FRAME=%u layers=%d", compositions, layer_count);
+    for (int i=0;i<layer_count;i++)
+        printf(" %s:%s:z%d", layers[i].name, layers[i].visible ? "on" : "off", layers[i].zone);
+    printf("\n");
+}
+
 int main(int argc, char **argv) {
     setbuf(stdout, NULL);
     if (argc<2) { fprintf(stderr, "usage: nac-fbcompd <live dir> [/dev/fb0]\n"); return 2; }
@@ -213,6 +223,8 @@ int main(int argc, char **argv) {
             offset+=16+length;
         }
         compose(pixels, (int)line_length, (int)red, (int)blue);
+        report();
     }
+    fprintf(stderr, "NAC_FBCOMPD_EXIT inotify read failed\n");
     return 0;
 }

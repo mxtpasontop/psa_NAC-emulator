@@ -34,3 +34,5 @@ guest/libNacMasterTiming.so
 guest/nac-unitd
 tools/git/
 guest/nac-fbcompd
+tools/qemu-fb/
+tools/msys64/

@@ -138,7 +138,7 @@ def lcdif(blob):
               'hactive': cells(800), 'vactive': cells(480),
               'hfront-porch': cells(40), 'hback-porch': cells(88), 'hsync-len': cells(48),
               'vfront-porch': cells(13), 'vback-porch': cells(32), 'vsync-len': cells(3)}
-    display = ('display', {'phandle': cells(LCDIF_DISPLAY), 'bits-per-pixel': cells(32), 'bus-width': cells(24)},
+    display = ('panel', {'phandle': cells(LCDIF_DISPLAY), 'bits-per-pixel': cells(32), 'bus-width': cells(24)},
                [('display-timings', {'native-mode': cells(LCDIF_TIMING)}, [('timing0', timing, [])])])
     controller = ('lcdif@02400000', {
         'compatible': b'fsl,imx28-lcdif\0', 'reg': cells(0x02400000, 0x4000),

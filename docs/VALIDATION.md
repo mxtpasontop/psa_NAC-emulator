@@ -353,3 +353,15 @@ Missing persistence keys and vehicle services remain unresolved.
 
 The source-only tests in `tests/` validate parser and packaging behavior. They
 do not substitute for these firmware integration checks.
+
+## Emulated LCD controller (QEMU's own display window)
+
+Run `qemu-display2` (`live.py --qemu-display`), 2026-12-10:
+
+- `tools/build_qemu_fb.sh` builds QEMU 11.1.0 with `patches/qemu-11.1.0-imx6-lcdif.patch`, which adds QEMU's `imx6ul-lcdif` model to the i.MX6 SoC at 0x02400000 (IPU1 sync IRQ). `info mtree` shows `imx6ul-lcdif` there. Build: 13.5 min in portable MSYS2 UCRT64 (no plugins; short TMP dir and `subst` drive for the 260-character path limit; configure's qemu-bundle symlink step skipped; SDL3.dll bundled for sdl2-compat).
+- `images/board-lcdif.dtb` (`tools/dtb.py --lcdif`) adds a `fsl,imx28-lcdif` node with an 800x480 timing. The guest kernel logs `mxsfb 2400000.lcdif: initialized`, and `/dev/fb0` appears.
+- `nac-fbcompd` composites the published app windows into /dev/fb0: `NAC_FBCOMPD_READY=800x480 line=3200 red=16`, then e.g. `NAC_FBCOMPD_FRAME=140 layers=4 hmi.2.w:on:z-2 hmi.1.w:off:z6 hmi.3.w:on:z5 radio.1.w:on:z0`.
+- QEMU's SDL window shows the native Radio main screen with the status bar: `logs/screenshots/qemu-window-radio.png` (screen capture of the window, 800x480). It matches the host composite.
+- Touch in QEMU's window is not wired yet (the board has no emulated touchscreen); use the browser view or the Win32 window for input.
+
+Profiling (`--profile`, HMI process, per 20 frames): softpipe ≈112 s CPU, draw ≈35%, publish ≈17%, the rest Qt/QML. llvmpipe has the same ratios and a slower start (413 s vs 216 s for the first 20 frames). GPU forwarding could save at most about half the per-frame CPU.
