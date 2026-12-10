@@ -13,10 +13,12 @@ Boots the guest like `run.py --hmi-display-probe --display-on` with an overlay
 - nac-unitd answers the framework's systemd StartUnit requests, so soft keys
   that open another application start it (guest/unit-start.sh).
 
-Open the printed http://127.0.0.1 address; mouse clicks and drags become
-touches. Everything runs locally; the HTTP server listens on 127.0.0.1 only.
+The screen opens in a desktop window (tools/screen_window.py, Windows only);
+mouse clicks and drags become touches and closing the window ends the session.
+The printed http://127.0.0.1 page offers the same screen plus per-window
+layers and logs. Everything runs locally; the HTTP server listens on 127.0.0.1.
 
-Usage: python tools/live.py [--overlay DIR] [--port 8765] [--name live]
+Usage: python tools/live.py [--overlay DIR] [--port 8765] [--name live] [--no-window]
 """
 from pathlib import Path
 import argparse
@@ -119,6 +121,7 @@ class Session:
         self.sequence = 0     # tie-break for stacking: when a layer was last shown
         self.version = 0
         self.cache = {}       # (version, hidden) -> composite PNG
+        self.rgba_cache = (-1, None)  # (version, composite RGBA) for the desktop window
         self.phase = 'starting QEMU'
         self.log = log
         self.text = ''        # console text not yet parsed
@@ -207,6 +210,12 @@ class Session:
             layers = [layer for layer in self.layers.values()
                       if layer['visible'] and layer['key'] not in hidden and layer['w'] and layer['h']]
         return sorted(layers, key=lambda layer: (layer['zone'], layer['priority'], layer['order'], layer['shown']))
+
+    def composite_rgba(self):
+        version = self.version
+        if self.rgba_cache[0] != version:
+            self.rgba_cache = (version, composite(self.stack()))
+        return self.rgba_cache[1]
 
     def composite_png(self, hidden=()):
         key = (self.version, tuple(sorted(hidden)))
@@ -412,6 +421,7 @@ def main():
     parser.add_argument('--smp', type=int, choices=range(1, 5), default=1,
                         help='Emulated i.MX6 cores (1-4). Above 1 the guest clock runs ~18x fast under TCG and firmware timeouts fire early')
     parser.add_argument('--name', default='live')
+    parser.add_argument('--no-window', action='store_true', help='Do not open the desktop window (browser page only)')
     parser.add_argument('--boot-seconds', type=int, default=180)
     parser.add_argument('--command-timeout', type=int, default=300)
     parser.add_argument('--minutes', type=float, default=0, help='End the session after this many minutes (0: until Ctrl+C)')
@@ -431,6 +441,10 @@ def main():
     session = Session(log)
     server = serve(session, args.port)
     print(f'Live view: http://127.0.0.1:{args.port}/  (serial log: {log})', flush=True)
+    window = None
+    if not args.no_window and sys.platform == 'win32':
+        from screen_window import ScreenWindow
+        window = ScreenWindow(session, f'NAC {args.name}')
 
     with socket.socket() as probe:
         probe.bind(('127.0.0.1', 0))
@@ -510,11 +524,16 @@ def main():
             print('Guest started; streaming frames. Press Ctrl+C to end the session.', flush=True)
             deadline = time.monotonic()+args.minutes*60 if args.minutes else None
             while process.poll() is None and (deadline is None or time.monotonic() < deadline):
+                if window and window.closed.is_set():
+                    print('Window closed; ending session.', flush=True)
+                    break
                 time.sleep(.5)
         except KeyboardInterrupt:
             print('Ending session.', flush=True)
         finally:
             server.shutdown()
+            if window:
+                window.close()
             if process.poll() is None:
                 process.terminate()
                 try:
