@@ -29,9 +29,11 @@ def main():
     link = [str(linker), '--hash-style=both', '--allow-shlib-undefined', '-z', 'now', '-s']
     subprocess.run(link+['-shared', '-o', str(guest/'logger/libConsoleBackend.so'),
                          str(objects/'console_logger.o')], check=True, env=env)
-    subprocess.run(link+['-shared', '-o', str(guest/'libNacEglBridge.so'),
-                         str(objects/'egl_bridge.o')], check=True, env=env)
     libs = BASE/'inspection/graphics/lib'
+    # The bridge is preloaded into every child process (including /bin/sh), so it
+    # must carry its own libc/libdl dependencies: -z now resolves dladdr at load.
+    subprocess.run(link+['-shared', '-o', str(guest/'libNacEglBridge.so'), str(objects/'egl_bridge.o'),
+                         str(libs/'libc-2.18.so'), str(libs/'libdl-2.18.so')], check=True, env=env)
     subprocess.run(link+['-shared', '-o', str(guest/'libNacQtLogKeep.so'), str(objects/'qt_log_keep.o'),
                          str(libs/'libc-2.18.so'), str(libs/'libdl-2.18.so')], check=True, env=env)
     subprocess.run(link+['-shared', '-o', str(guest/'libNacMasterTiming.so'), str(objects/'master_timing.o'),

@@ -302,6 +302,46 @@ Not working yet:
   gives every window in a process one shared surface, so secondary windows do
   not appear: the internal app's status line, loading panels and popups.
 
+## App switching and per-window compositing
+
+Run `live-windows10` (`tools/live.py --name live-windows10`, 1 emulated core)
+fixed both gaps above:
+
+- **Per-window surfaces.** `libNacEglBridge.so` gives each `QWindow` its own
+  pbuffer and publishes it as `/tmp/nac-live/<app>.<id>.w`. Zone, priority and
+  position come from the zone framework's own `GS:` and
+  `SurfaceUser::setPosition` log lines (`console_logger.c`). The host
+  composites the stack by zone, priority and show order. Radio's main screen
+  in zone 0 shows with the internal app's status bar (zone 5, 800x55) above it
+  (`logs/screenshots/native-main-screen-statusbar.png`).
+- **systemd stand-in.** `nac-unitd` owns `org.freedesktop.systemd1` on the
+  private bus and answers `StartUnit`. `guest/unit-start.sh` resolves the
+  `luc@<config>` file and starts the listed apps from their unit files. A tap
+  on OPTIONS raised `INFO_SOFT_KEY_MEDIA_SECONDARY`. That started
+  `ovip-sys-media-app.service`, which drew its native RADIO-MEDIA OPTIONS panel
+  (`MEDIA_0006`, zone 1) as a separate window
+  (`logs/screenshots/native-media-options-panel.png`).
+
+Firmware timeouts that assume real hardware speed had to be scaled:
+
+| Timeout | Effect under TCG | Change |
+|---|---|---|
+| DistriDog client check-in, 20 s | Radio's watchdog killed the internal app (SIGABRT) in every run since the main screen first appeared | Bridge `kill()` hook refuses kills issued from `libZoneManagement` (EPERM) |
+| `DistriDog::start(20000)` first-frame deadline | Radio's main screen drew one frame, then `ZoneManager::align()` hid it | Bridge hook raises the deadline to `NAC_DISTRIDOG_MS` (default 600000) |
+| Master LUC timeout, `QTimer::start(100000)` in `sltBlackPanelRequest` | `sltLucTimedOut` showed the loading panel over Radio | `libNacMasterTiming.so` (overlay flag `luc-timeout`) raises it to 30 min |
+
+The bridge now links `libc`/`libdl`. Without them, a preloaded `/bin/sh` failed
+with `undefined symbol: dladdr`.
+
+`-smp 4` makes the guest clock run about 18 times faster than real time under
+multi-threaded TCG. In 853 s of wall time it logged 13020 s and 32 RCU stall
+reports, and firmware timers fired early. The live tool therefore defaults to
+one core.
+
+Remaining in this run: the options panel closes itself through
+`ScreenManagerPrivate::sltShownTimeoutExpired`. Its 60 s auto-close timer
+expired while the panel was still being created and rendered.
+
 ## Limits of these results
 
 The quick UI probe stops the HMI process at an early initialization checkpoint.

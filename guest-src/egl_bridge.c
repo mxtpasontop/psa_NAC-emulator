@@ -111,6 +111,33 @@ int kill(int pid, int signal) {
     return real ? real(pid, signal) : -1;
 }
 
+/* ZoneManager::show() and sanityCheck() arm the item's DistriDog with
+ * start(20000, item): the window must swap its first frame within 20 s, or
+ * DistriDog::touch() reports inTime FALSE and ZoneManager::align() hides the
+ * item again. Under TCG Radio's first main-screen frame takes longer, so its
+ * main screen was shown once and immediately removed, and the master fell back
+ * to the loading panel. Scale the deadline: NAC_DISTRIDOG_MS (default 600000,
+ * 10 minutes) replaces any start() deadline shorter than it. */
+void _ZN5uifwk5zones9DistriDog5startEjPv(void *self, unsigned int milliseconds, void *item) {
+    void (*real)(void *, unsigned int, void *) = dlsym(NEXT, "_ZN5uifwk5zones9DistriDog5startEjPv");
+    const char *configured = getenv("NAC_DISTRIDOG_MS");
+    unsigned int scaled = 600000;
+    if (configured && *configured) {
+        scaled = 0;
+        for (const char *c = configured; *c >= '0' && *c <= '9' && scaled < 100000000; c++)
+            scaled = scaled * 10 + (unsigned int)(*c - '0');
+    }
+    if (scaled > milliseconds) {
+        static int reported;
+        if (!reported) {
+            reported = 1;
+            fprintf(stderr, "NAC_DISTRIDOG_DEADLINE_SCALED=%u (firmware %u)\n", scaled, milliseconds);
+        }
+        milliseconds = scaled;
+    }
+    if (real) real(self, milliseconds, item);
+}
+
 /* Crash report: HMIUtils installs a SIGSEGV handler whose backtrace stops at
  * frames without unwind data. Wrap it and first print the faulting PC and LR
  * with their library and symbol (32-bit ARM ucontext: mcontext from word 5,
