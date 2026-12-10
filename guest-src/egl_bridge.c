@@ -201,6 +201,19 @@ void _ZN6QTimer5startEi(void *timer, int interval) {
     if (real) real(timer, interval);
 }
 
+/* Persistence file keys: CPersistence::CKey::getFilePath(char **path,
+ * unsigned *size, int *handle) (libHMIUtils) logs "*path" even when the
+ * lookup fails, and callers such as Settings' CProfileConfiguration (profile
+ * pictures) pass uninitialised stack slots. The emulator has no persistence
+ * file storage (pathHandle -6), so the log read a garbage pointer and Settings
+ * crashed in LogBuffer::operator<<(char*). Clear the outputs first. */
+int _ZN12CPersistence4CKey11getFilePathEPPcPjPi(void *self, char **path, unsigned *size, int *handle) {
+    int (*real)(void *, char **, unsigned *, int *) = dlsym(NEXT, "_ZN12CPersistence4CKey11getFilePathEPPcPjPi");
+    if (path) *path = 0;
+    if (size) *size = 0;
+    if (handle) *handle = -1;
+    return real ? real(self, path, size, handle) : 0;
+}
 /* Crash report: HMIUtils installs a SIGSEGV handler whose backtrace stops at
  * frames without unwind data. Wrap it and first print the faulting PC and LR
  * with their library and symbol (32-bit ARM ucontext: mcontext from word 5,

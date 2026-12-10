@@ -20,7 +20,7 @@ def main():
     executables = [('qt_probe', 'qt-probe'), ('egl_probe', 'egl-probe'),
                    ('qt_render_probe', 'qt-render-probe'), ('qt_quick_probe', 'qt-quick-probe'),
                    ('touchd', 'nac-touchd'), ('unitd', 'nac-unitd'), ('fbcompd', 'nac-fbcompd'),
-                   ('key', 'nac-key')]
+                   ('key', 'nac-key'), ('sensord', 'nac-sensord')]
     for source in ['console_logger', 'egl_bridge', 'qt_log_keep', 'master_timing', *(source for source, _ in executables)]:
         subprocess.run(flags+['-o', str(objects/(source+'.o')),
                              str(BASE/'guest-src'/(source+'.c'))], check=True)

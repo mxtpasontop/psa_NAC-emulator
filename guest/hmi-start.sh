@@ -63,6 +63,12 @@ if [ -f /tmp/nac/unitd ]; then
     start_native unitd /tmp/nac/nac-unitd /tmp/nac/unit-start.sh
     wait_for_bus_name org.freedesktop.systemd1 && echo NAC_UNITD_STARTED=1
 fi
+# Vehicle SensorFramework stand-in (guest-src/sensord.c): Drive and Climate
+# check once, at start-up, that com.contiautomotive.sensor is on the bus.
+if [ -x /tmp/nac/nac-sensord ]; then
+    start_native sensord /tmp/nac/nac-sensord
+    wait_for_bus_name com.contiautomotive.sensor && echo NAC_SENSORD_STARTED=1
+fi
 # Opt-in (overlay ships /tmp/nac/qt-log-keep): keep the master's console Qt handler
 # so its HMIMaster/ClientBroker debug lines are not swallowed by libModuleTracer.
 # Opt-in (overlay ships /tmp/nac/luc-timeout): give the last-user-context app
