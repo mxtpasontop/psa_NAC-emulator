@@ -38,3 +38,4 @@ tools/qemu-fb/
 tools/msys64/
 guest/nac-key
 guest/nac-sensord
+guest/nac-radiod

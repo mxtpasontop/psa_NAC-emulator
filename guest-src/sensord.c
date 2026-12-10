@@ -50,10 +50,27 @@ static struct {
     void (*iter_recurse)(DBusMessageIter *, DBusMessageIter *);
     void (*iter_get_basic)(DBusMessageIter *, void *);
     unsigned (*iter_next)(DBusMessageIter *);
+    void *(*server_listen)(const char *, DBusError *);
+    void (*server_set_new_connection)(void *, void (*)(void *, void *, void *), void *, void *);
+    unsigned (*server_set_watch_functions)(void *, unsigned (*)(void *, void *), void (*)(void *, void *),
+                                           void (*)(void *, void *), void *, void *);
+    void *(*connection_ref)(void *);
+    void (*connection_unref)(void *);
+    void (*set_unix_user_function)(void *, unsigned (*)(void *, unsigned long, void *), void *, void *);
+    void (*set_allow_anonymous)(void *, unsigned);
+    unsigned (*get_is_connected)(void *);
+    unsigned (*get_unix_fd)(void *, int *);
+    int (*watch_get_fd)(void *);
+    unsigned (*watch_get_flags)(void *);
+    unsigned (*watch_get_enabled)(void *);
+    unsigned (*watch_handle)(void *, unsigned);
     void (*unref)(void *);
 } dbus;
 
 #define SERVER "com.contiautomotive.sensor.ISensorServer"
+#define CONNECTION "com.contiautomotive.sensor.ISensorConnection"
+/* The real service listens on unix:path=/tmp/ovip-SensorServer<n> (GDBus server). */
+#define PEER_ADDRESS "unix:abstract=ovip-SensorServer1"
 
 /* Methods and their reply signatures (from the SensorFramework binary). */
 static const struct { const char *name, *reply; } methods[] = {
@@ -81,6 +98,11 @@ static const char *const introspection =
     "  <signal name=\"newSignalNotification\"><arg type=\"a(iiay)\"/></signal>\n"
     "  <signal name=\"sensorStateChanged\"><arg type=\"i\"/><arg type=\"i\"/></signal>\n"
     "  <signal name=\"drivingStateChanged\"><arg type=\"y\"/></signal>\n"
+    " </interface>\n"
+    " <interface name=\"com.contiautomotive.sensor.ISensorConnection\">\n"
+    "  <method name=\"getSockAddress\"><arg name=\"socketAddress\" type=\"s\" direction=\"out\"/></method>\n"
+    "  <method name=\"getGNSSSockAddress\"><arg type=\"s\" direction=\"out\"/><arg type=\"s\" direction=\"out\"/></method>\n"
+    "  <method name=\"getSNSSockAddress\"><arg type=\"s\" direction=\"out\"/><arg type=\"s\" direction=\"out\"/></method>\n"
     " </interface>\n"
     " <interface name=\"org.freedesktop.DBus.Introspectable\">\n"
     "  <method name=\"Introspect\"><arg type=\"s\" direction=\"out\"/></method>\n"
@@ -113,6 +135,19 @@ static int load(void) {
     BIND(iter_recurse, "dbus_message_iter_recurse");
     BIND(iter_get_basic, "dbus_message_iter_get_basic");
     BIND(iter_next, "dbus_message_iter_next");
+    BIND(server_listen, "dbus_server_listen");
+    BIND(server_set_new_connection, "dbus_server_set_new_connection_function");
+    BIND(server_set_watch_functions, "dbus_server_set_watch_functions");
+    BIND(connection_ref, "dbus_connection_ref");
+    BIND(connection_unref, "dbus_connection_unref");
+    BIND(set_unix_user_function, "dbus_connection_set_unix_user_function");
+    BIND(set_allow_anonymous, "dbus_connection_set_allow_anonymous");
+    BIND(get_is_connected, "dbus_connection_get_is_connected");
+    BIND(get_unix_fd, "dbus_connection_get_unix_fd");
+    BIND(watch_get_fd, "dbus_watch_get_unix_fd");
+    BIND(watch_get_flags, "dbus_watch_get_flags");
+    BIND(watch_get_enabled, "dbus_watch_get_enabled");
+    BIND(watch_handle, "dbus_watch_handle");
     BIND(unref, "dbus_message_unref");
 #undef BIND
     return 1;
@@ -212,7 +247,17 @@ static void handle(void *connection, void *message) {
         reply = dbus.new_return(message);
         const char *xml = introspection;
         if (reply) dbus.append_args(reply, DBUS_TYPE_STRING, &xml, DBUS_TYPE_INVALID);
-    } else if ((!interface || same(interface, SERVER)) && (same(member, "getSignals") || same(member, "getHistory"))) {
+    } else if ((!interface || same(interface, CONNECTION)) && same(member, "getSockAddress")) {
+        /* The client connects to this address with QDBusConnection::connectToPeer
+         * and makes its ISensorServer calls there (path /com/contiautomotive/sensorserver). */
+        reply = dbus.new_return(message);
+        const char *address = PEER_ADDRESS;
+        if (reply) dbus.append_args(reply, DBUS_TYPE_STRING, &address, DBUS_TYPE_INVALID);
+    } else if ((!interface || same(interface, CONNECTION)) &&
+               (same(member, "getGNSSSockAddress") || same(member, "getSNSSockAddress"))) {
+        reply = dbus.new_return(message);
+        const char *none = "";
+        if (reply) dbus.append_args(reply, DBUS_TYPE_STRING, &none, DBUS_TYPE_STRING, &none, DBUS_TYPE_INVALID);    } else if ((!interface || same(interface, SERVER)) && (same(member, "getSignals") || same(member, "getHistory"))) {
         reply = signal_reply(message);
     } else if (!interface || same(interface, SERVER)) {
         for (unsigned i = 0; i < sizeof(methods) / sizeof(methods[0]); i++) {
@@ -234,6 +279,52 @@ static void handle(void *connection, void *message) {
     dbus.flush(connection);
 }
 
+/* Peer-to-peer server: libdbus needs watch callbacks for the listening socket;
+ * accepted peers are driven with dbus_connection_read_write(peer, 0). */
+struct pollfd { int fd; short events, revents; };
+extern int poll(struct pollfd *, unsigned long, int);
+#define MAX_WATCHES 8
+#define MAX_PEERS 32
+static void *watches[MAX_WATCHES];
+static void *peers[MAX_PEERS];
+
+static unsigned add_watch(void *watch, void *data) {
+    (void)data;
+    for (int i = 0; i < MAX_WATCHES; i++)
+        if (!watches[i]) { watches[i] = watch; return 1; }
+    return 0;
+}
+static void remove_watch(void *watch, void *data) {
+    (void)data;
+    for (int i = 0; i < MAX_WATCHES; i++)
+        if (watches[i] == watch) watches[i] = 0;
+}
+static void toggle_watch(void *watch, void *data) { (void)watch; (void)data; }
+static unsigned allow_any_user(void *connection, unsigned long uid, void *data) {
+    (void)connection; (void)uid; (void)data;
+    return 1;
+}
+static void new_peer(void *server, void *connection, void *data) {
+    (void)server; (void)data;
+    for (int i = 0; i < MAX_PEERS; i++) {
+        if (peers[i]) continue;
+        peers[i] = dbus.connection_ref(connection);
+        dbus.set_unix_user_function(connection, allow_any_user, 0, 0);
+        dbus.set_allow_anonymous(connection, 1);
+        printf("NAC_SENSORD_PEER=%d\n", i);
+        return;
+    }
+    printf("NAC_SENSORD_PEER_REFUSED\n");
+}
+
+static void dispatch(void *connection) {
+    void *message;
+    while ((message = dbus.pop_message(connection))) {
+        if (dbus.message_type(message) == DBUS_MESSAGE_TYPE_METHOD_CALL) handle(connection, message);
+        dbus.unref(message);
+    }
+}
+
 int main(int argc, char **argv) {
     (void)argc; (void)argv;
     setbuf(stdout, NULL);
@@ -242,6 +333,14 @@ int main(int argc, char **argv) {
         return 1;
     }
     DBusError error;
+    dbus.error_init(&error);
+    void *server = dbus.server_listen(PEER_ADDRESS, &error);
+    if (!server) {
+        fprintf(stderr, "NAC_SENSORD_LISTEN_FAILED=%s\n", error.message ? error.message : "");
+        return 1;
+    }
+    dbus.server_set_new_connection(server, new_peer, 0, 0);
+    dbus.server_set_watch_functions(server, add_watch, remove_watch, toggle_watch, 0, 0);
     dbus.error_init(&error);
     void *connection = dbus.bus_get(DBUS_BUS_SYSTEM, &error);
     if (!connection) {
@@ -253,12 +352,40 @@ int main(int argc, char **argv) {
         fprintf(stderr, "NAC_SENSORD_NAME_FAILED=%d %s\n", owner, error.message ? error.message : "");
         return 1;
     }
-    printf("NAC_SENSORD_READY\n");
-    while (dbus.read_write(connection, -1)) {
-        void *message;
-        while ((message = dbus.pop_message(connection))) {
-            if (dbus.message_type(message) == DBUS_MESSAGE_TYPE_METHOD_CALL) handle(connection, message);
-            dbus.unref(message);
+    printf("NAC_SENSORD_READY peer=%s\n", PEER_ADDRESS);
+    for (;;) {
+        struct pollfd fds[1 + MAX_WATCHES + MAX_PEERS];
+        void *owners[1 + MAX_WATCHES + MAX_PEERS];
+        int count = 0, fd = -1;
+        if (dbus.get_unix_fd(connection, &fd)) { fds[count].fd = fd; fds[count].events = 1; owners[count++] = 0; }
+        for (int i = 0; i < MAX_WATCHES; i++) {
+            if (!watches[i] || !dbus.watch_get_enabled(watches[i])) continue;
+            unsigned flags = dbus.watch_get_flags(watches[i]);
+            fds[count].fd = dbus.watch_get_fd(watches[i]);
+            fds[count].events = (short)(((flags & 1) ? 1 : 0) | ((flags & 2) ? 4 : 0));
+            owners[count++] = watches[i];
+        }
+        for (int i = 0; i < MAX_PEERS; i++)
+            if (peers[i] && dbus.get_unix_fd(peers[i], &fd)) { fds[count].fd = fd; fds[count].events = 1; owners[count++] = 0; }
+        for (int i = 0; i < count; i++) fds[i].revents = 0;
+        poll(fds, (unsigned long)count, 1000);
+        for (int i = 0; i < count; i++) {
+            if (!owners[i] || !fds[i].revents) continue;
+            unsigned flags = ((fds[i].revents & 1) ? 1 : 0) | ((fds[i].revents & 4) ? 2 : 0) |
+                             ((fds[i].revents & 8) ? 4 : 0) | ((fds[i].revents & 16) ? 8 : 0);
+            dbus.watch_handle(owners[i], flags);
+        }
+        if (!dbus.read_write(connection, 0)) break;
+        dispatch(connection);
+        for (int i = 0; i < MAX_PEERS; i++) {
+            if (!peers[i]) continue;
+            dbus.read_write(peers[i], 0);
+            dispatch(peers[i]);
+            if (!dbus.get_is_connected(peers[i])) {
+                dbus.connection_unref(peers[i]);
+                peers[i] = 0;
+                printf("NAC_SENSORD_PEER_GONE=%d\n", i);
+            }
         }
     }
     printf("NAC_SENSORD_DISCONNECTED\n");

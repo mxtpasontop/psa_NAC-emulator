@@ -214,6 +214,42 @@ int _ZN12CPersistence4CKey11getFilePathEPPcPjPi(void *self, char **path, unsigne
     if (handle) *handle = -1;
     return real ? real(self, path, size, handle) : 0;
 }
+/* InternetApplication (Menu > Applications, INTERNET_0006SkinLogic.qml): the
+ * connected-apps grid shows a button only while
+ * InternetApi.features.<x>.available (and is clickable while .enabled). On the
+ * unit CarPlayQtService, MirrorLinkDataService and the coding keys feed those;
+ * the emulator has none, so the grid was empty. QML reads both through
+ * InternetApiFeature::qt_static_metacall via libinternetapi's PLT, and no C++
+ * code calls the getters, so report the features in NAC_INTERNET_FEATURES
+ * (featureType numbers, default 1,2,3,4,6: Android Auto, CarPlay, browser,
+ * MirrorLink, trip computer) as present. 5 Hybrid, 7 Fragrance,
+ * 8 Precondition, 9 MultiDrive, 10 Ioniser, 11 IDVR, 12 EcoCoaching,
+ * 13-15 Wi-Fi, 16 Baidu. */
+static int internet_forced(void *feature) {
+    static int (*type)(void *);
+    if (!type) type = dlsym(NEXT, "_ZNK18InternetApiFeature11featureTypeEv");
+    if (!type) return 0;
+    int wanted = type(feature);
+    const char *list = getenv("NAC_INTERNET_FEATURES");
+    if (!list) list = "1,2,3,4,6";
+    int value = 0, digits = 0;
+    for (const char *p = list;; p++) {
+        if (*p >= '0' && *p <= '9') { value = value * 10 + (*p - '0'); digits = 1; continue; }
+        if (digits && value == wanted) return 1;
+        value = 0; digits = 0;
+        if (!*p) return 0;
+    }
+}
+
+int _ZNK18InternetApiFeature9availableEv(void *self) {
+    int (*real)(void *) = dlsym(NEXT, "_ZNK18InternetApiFeature9availableEv");
+    return internet_forced(self) ? 1 : (real ? (real(self) & 0xff) : 0);
+}
+
+int _ZNK18InternetApiFeature7enabledEv(void *self) {
+    int (*real)(void *) = dlsym(NEXT, "_ZNK18InternetApiFeature7enabledEv");
+    return internet_forced(self) ? 1 : (real ? (real(self) & 0xff) : 0);
+}
 /* Crash report: HMIUtils installs a SIGSEGV handler whose backtrace stops at
  * frames without unwind data. Wrap it and first print the faulting PC and LR
  * with their library and symbol (32-bit ARM ucontext: mcontext from word 5,

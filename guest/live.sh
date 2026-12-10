@@ -61,6 +61,15 @@ echo NAC_LIVE_STREAM_BEGIN
     done
 ) &
 streamer=$!
+# NavigationApp runs from boot on the unit (navapp.service, WantedBy=
+# unfocussed.target, StartMode=autostart), so the master never boosts it and
+# a Nav press waits for it to register INFO_FMUX_NAV. Start it here, after the
+# runup, through the unit handler (unit Environment=, WorkingDirectory=).
+# The map engine units (genkit, navkit) need /media/datastore_rw/nav/navengine
+# and stay off. NAC_LIVE_NO_NAV=1 disables this.
+if [ -z "$NAC_LIVE_NO_NAV" ] && [ -f /tmp/nac/unit-start.sh ]; then
+    (sleep 60; /bin/sh /tmp/nac/unit-start.sh navapp.service </dev/null >>/tmp/nac-unit-start.log 2>&1) &
+fi
 while read -r line; do
     [ "$line" = q ] && break
     case "$line" in
