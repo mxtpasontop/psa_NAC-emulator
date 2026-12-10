@@ -450,7 +450,10 @@ def main():
     logs.mkdir(exist_ok=True)
     qemu, dtb, display = BASE/'tools/qemu/qemu-system-arm.exe', BASE/'images/board-headless.dtb', ['-display', 'none']
     if args.qemu_display:
-        qemu, dtb, display = BASE/'tools/qemu-fb/qemu-system-arm.exe', BASE/'images/board-lcdif.dtb', ['-display', 'sdl']
+        # The USB tablet makes QEMU's window an absolute pointer, so clicks are not
+        # grabbed; qemu_touch turns them into guest touches.
+        qemu, dtb = BASE/'tools/qemu-fb/qemu-system-arm.exe', BASE/'images/board-lcdif.dtb'
+        display = ['-display', 'sdl', '-device', 'usb-tablet', '-name', f'NAC {args.name}']
         for needed in (qemu, dtb):
             if not needed.is_file():
                 parser.error(f'--qemu-display needs {needed}')
@@ -482,6 +485,10 @@ def main():
         '-device', 'sd-card,drive=nacroot,bus=sd-bus']
     with (logs/f'{args.name}-qemu.log').open('wb') as out:
         process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=out, stderr=subprocess.STDOUT)
+        touch = None
+        if args.qemu_display and sys.platform == 'win32':
+            from qemu_touch import QemuTouch
+            touch = QemuTouch(session, process.pid)
         try:
             for _ in range(80):
                 try:
@@ -554,6 +561,8 @@ def main():
             server.shutdown()
             if window:
                 window.close()
+            if touch:
+                touch.close()
             if process.poll() is None:
                 process.terminate()
                 try:

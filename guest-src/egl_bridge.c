@@ -138,6 +138,65 @@ void _ZN5uifwk5zones9DistriDog5startEjPv(void *self, unsigned int milliseconds, 
     if (real) real(self, milliseconds, item);
 }
 
+static int env_ms(const char *name, int fallback) {
+    const char *value = getenv(name);
+    if (!value || !*value) return fallback;
+    int result = 0;
+    for (const char *c = value; *c >= '0' && *c <= '9' && result < 100000000; c++)
+        result = result * 10 + (*c - '0');
+    return result;
+}
+
+static int called_from(const void *address, const char *library) {
+    nac_dl_info info = {0, 0, 0, 0};
+    return dladdr(address, &info) && info.dli_fname && strstr(info.dli_fname, library);
+}
+
+/* Screen auto-close: each app's SMAdaptor::registerScreens() gives its popups
+ * ScreenInformation::setTimeout(60000) (Media's RADIO-MEDIA OPTIONS panel,
+ * MEDIA_0006, among them); libHmiScreenManager then closes the screen through
+ * sltShownTimeoutExpired. Under TCG one interaction takes most of that minute,
+ * so the panel closed under the user. Timeouts of 10 s or more set from an
+ * app's *HMILib become NAC_SCREEN_TIMEOUT_MS (default 300000, the most
+ * ScreenInformation accepts; 0 disables auto-close). Short info popups (3 s,
+ * 7 s) and the ScreenManager's own calls are unchanged. */
+void _ZN5uifwk7screens17ScreenInformation10setTimeoutEi(void *self, int milliseconds) {
+    void (*real)(void *, int) = dlsym(NEXT, "_ZN5uifwk7screens17ScreenInformation10setTimeoutEi");
+    if (milliseconds >= 10000 && called_from(__builtin_return_address(0), "HMILib")) {
+        int scaled = env_ms("NAC_SCREEN_TIMEOUT_MS", 300000);
+        if (scaled > 300000) scaled = 300000;
+        static int reported;
+        if (!reported) {
+            reported = 1;
+            fprintf(stderr, "NAC_SCREEN_TIMEOUT_SCALED=%d (firmware %d)\n", scaled, milliseconds);
+        }
+        milliseconds = scaled;
+    }
+    if (real) real(self, milliseconds);
+}
+
+/* Clock ticks: TimeGroup (status bar clock, libInternalApplicationGroupPlugin)
+ * and CTimeHandler (standby clock, libHMIInternalApplication) both poll the
+ * time with QTimer::start(5000) and emit their change signals on every tick,
+ * so the internal application re-rendered every 5 s; each softpipe frame takes
+ * about 5 s of emulated CPU, so it never stopped drawing. NAC_CLOCK_TICK_MS
+ * (default 60000) replaces those two intervals; the clocks show minutes. */
+void _ZN6QTimer5startEi(void *timer, int interval) {
+    void (*real)(void *, int) = dlsym(NEXT, "_ZN6QTimer5startEi");
+    if (interval == 5000) {
+        const void *caller = __builtin_return_address(0);
+        if (called_from(caller, "libInternalApplicationGroupPlugin") ||
+            called_from(caller, "libHMIInternalApplication")) {
+            int scaled = env_ms("NAC_CLOCK_TICK_MS", 60000);
+            if (scaled > 0) {
+                fprintf(stderr, "NAC_CLOCK_TICK_SCALED=%d (firmware %d)\n", scaled, interval);
+                interval = scaled;
+            }
+        }
+    }
+    if (real) real(timer, interval);
+}
+
 /* Crash report: HMIUtils installs a SIGSEGV handler whose backtrace stops at
  * frames without unwind data. Wrap it and first print the faulting PC and LR
  * with their library and symbol (32-bit ARM ucontext: mcontext from word 5,

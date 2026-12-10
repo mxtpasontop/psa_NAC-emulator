@@ -365,3 +365,10 @@ Run `qemu-display2` (`live.py --qemu-display`), 2026-12-10:
 - Touch in QEMU's window is not wired yet (the board has no emulated touchscreen); use the browser view or the Win32 window for input.
 
 Profiling (`--profile`, HMI process, per 20 frames): softpipe ≈112 s CPU, draw ≈35%, publish ≈17%, the rest Qt/QML. llvmpipe has the same ratios and a slower start (413 s vs 216 s for the first 20 frames). GPU forwarding could save at most about half the per-frame CPU.
+
+### Touch in QEMU's window, screen and clock timeouts (run qemu-touch3)
+
+- `--qemu-display` now gives QEMU a `usb-tablet` (an absolute pointer, so QEMU's window never grabs the mouse). `tools/qemu_touch.py` runs a low-level mouse hook in a helper process (Windows drops slow hooks, and live.py's threads hold the GIL) and maps clicks on QEMU's client area to guest touches; coordinates are mapped on a per-monitor-DPI-aware thread because hook points are physical pixels (125% scaling here). Hook mapping is verified with a stand-in session ((400,100) maps to (400,100)). Not yet verified end to end: synthetic test clicks could not bring QEMU's window to the front (Windows foreground lock) and landed on another window.
+- The same tap through the touch API opened Media from Radio's OPTIONS.
+- `egl_bridge.c` hooks `ScreenInformation::setTimeout`: Media's popups registered with 60000 now get `NAC_SCREEN_TIMEOUT_MS` (default 300000): `NAC_SCREEN_TIMEOUT_SCALED=300000 (firmware 60000)`, `updateAutoCloseTimer(): Timer for screen MEDIA_0006SkinLogic.qml started with interval 300000`. The options panel still closes: `ScreenManagerPrivate::sltShownTimeoutExpired` fires while the screen is still SHOWING, so a separate show deadline remains.
+- `egl_bridge.c` hooks `QTimer::start(5000)` from the status bar clock (TimeGroup) and the standby clock (CTimeHandler): `NAC_CLOCK_TICK_SCALED=60000 (firmware 5000)` twice. The status bar (hmi.3) still re-renders (48 to 139 frames in about 15 minutes), so these ticks are not the main redraw trigger.
