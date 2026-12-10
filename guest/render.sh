@@ -31,4 +31,16 @@ if [ "$result" -eq 0 ]; then
         fi
     fi
 fi
+if [ -x /tmp/nac/qt-quick-probe ]; then
+    echo NAC_QT_QUICK_PROBE
+    software_display /bin/busybox env QSG_RENDER_LOOP=basic QML2_IMPORT_PATH=/usr/lib/qt5/qml \
+        NAC_EGL_CAPTURE=/tmp/nac-qt-quick.ppm NAC_QT_NATIVE_INTERFACE_FALLBACK=1 \
+        LD_PRELOAD=/tmp/nac/libNacEglBridge.so /tmp/nac/qt-quick-probe -platform minimalegl
+    echo QT_QUICK_PROBE_STATUS=$?
+    if [ -f /tmp/nac-qt-quick.ppm ]; then
+        echo NAC_QT_QUICK_FRAME_BEGIN
+        gzip -c /tmp/nac-qt-quick.ppm | base64
+        echo NAC_QT_QUICK_FRAME_END
+    fi
+fi
 echo NAC_RENDER_DIAG_END

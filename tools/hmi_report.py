@@ -19,6 +19,7 @@ def summarize(console):
         'hmi_master_initialization_message_observed': 'CUIFwkMasterProcess::sltHMIMasterInitialized' in text,
         'hmi_master_alive': '\nNAC_HMI_MASTER_ALIVE\n' in text,
         'native_nsm_on_bus': 'string "org.genivi.NodeStateManager"' in bus,
+        'native_persistence_admin_on_bus': 'string "org.genivi.persistence.admin"' in bus,
         'native_framework_on_bus': 'string "com.ovip.afw.ApplicationExecutionControl"' in bus,
         'native_hmi_on_bus': 'string "org.ovip.uifwk"' in bus,
         'hmi_bus_ping_verified': '\nNAC_HMI_DBUS_PING_OK\n' in text,

@@ -1,13 +1,15 @@
-"""Run a bounded NAC boot diagnostic using QEMU TCG software emulation."""
+﻿"""Run a bounded NAC boot diagnostic using QEMU TCG software emulation."""
 from pathlib import Path
 import argparse
+import base64
+import gzip
 import json
 import re
 import select
 import socket
 import subprocess
 import time
-from frames import read_frame, png_bytes
+from frames import read_frame, read_qt_quick_frame, png_bytes
 from hmi_report import summarize as summarize_hmi, summarize_display
 
 BASE = Path(__file__).resolve().parents[1]
@@ -28,9 +30,12 @@ def main():
     parser.add_argument('--render-probe', action='store_true', help='Test software GLES pixels with the isolated Mesa overlay')
     parser.add_argument('--hmi-probe', action='store_true', help='Observe native HMI and framework services beyond the early startup checkpoint')
     parser.add_argument('--hmi-display-probe', action='store_true', help='Launch the native HMI display app with software EGL and collect any frame')
+    parser.add_argument('--display-on', action='store_true', help='Simulate the guest product display-on state after the first visible HMI frame')
     args = parser.parse_args()
     if sum((args.ui_probe, args.render_probe, args.hmi_probe, args.hmi_display_probe)) > 1:
         parser.error('Choose one diagnostic mode')
+    if args.display_on and not args.hmi_display_probe:
+        parser.error('--display-on requires --hmi-display-probe')
     if args.ui_probe or args.hmi_probe:
         args.rootfs = True
         args.initrd = BASE/'images/diagnostic.cpio.gz'
@@ -54,8 +59,8 @@ def main():
         args.command_timeout = 180 if firmware_probe else 10
     if not 1 <= args.command_timeout <= 300:
         parser.error('command-timeout must be between 1 and 300')
-    if not 0 <= args.observe_seconds <= 300:
-        parser.error('observe-seconds must be between 0 and 300')
+    if not 0 <= args.observe_seconds <= 900:
+        parser.error('observe-seconds must be between 0 and 900')
     if not args.name.replace('-', '').replace('_', '').isalnum():
         parser.error('name may contain letters, digits, hyphens and underscores')
     logs = BASE/'logs'
@@ -144,6 +149,8 @@ def main():
                     commands += 'NAC_GUEST_ENTRY=hmi-start.sh\n'
                 if args.hmi_display_probe:
                     commands += 'NAC_GUEST_ENTRY=hmi-display-start.sh\nNAC_ROOTFS_MODE=rw\n'
+                    if args.display_on:
+                        commands += 'export NAC_HMI_DISPLAY_ON=1\n'
                 if args.commands:
                     commands += args.commands.read_text().replace('\r', '')+'\n'
                 def execute_line(line):
@@ -186,6 +193,16 @@ def main():
                     report['observe_seconds'] = args.observe_seconds
                 if args.hmi_display_probe:
                     report.update(summarize_display(console))
+                    if args.display_on:
+                        report['hmi_display_on_accepted'] = '\nNAC_HMI_DISPLAY_ON_ACCEPTED\n' in console.replace('\r', '')
+                    if '\nNAC_HMI_DISPLAY_FIRST_FRAME_BEGIN\n' in console.replace('\r', ''):
+                        try:
+                            pixels = read_frame(console, 'NAC_HMI_DISPLAY_FIRST_FRAME', 800, 480, compressed=True)
+                            frame = logs/f'{args.name}-display-first.png'
+                            frame.write_bytes(png_bytes(pixels, 800, 480))
+                            report['hmi_display_first_frame_file'] = str(frame)
+                        except (ValueError, OSError) as error:
+                            report['hmi_display_first_frame_error'] = str(error)
                     if '\nNAC_HMI_DISPLAY_FRAME_BEGIN\n' in console.replace('\r', ''):
                         try:
                             pixels = read_frame(console, 'NAC_HMI_DISPLAY_FRAME', 800, 480, compressed=True)
@@ -198,6 +215,28 @@ def main():
                             report['frame_file'] = str(frame)
                         except (ValueError, OSError, EOFError) as error:
                             report['frame_error'] = str(error)
+                    series_files, series_errors = [], {}
+                    for index in sorted(set(re.findall(r'\nNAC_SERIES_([a-z0-9]+_\d{2})_FRAME_BEGIN\n', console.replace('\r', '')))):
+                        try:
+                            pixels = read_frame(console, f'NAC_SERIES_{index}_FRAME', 800, 480, compressed=True)
+                            frame = logs/f'{args.name}-{index.replace("_", "-")}.png'
+                            frame.write_bytes(png_bytes(pixels, 800, 480))
+                            series_files.append(str(frame))
+                        except (ValueError, OSError, EOFError) as error:
+                            series_errors[index] = str(error)
+                    bundle_match = re.search(r'\nNAC_BUNDLE_BEGIN\n([A-Za-z0-9+/=\s]+?)\nNAC_BUNDLE_END', console.replace('\r', ''))
+                    if bundle_match:
+                        try:
+                            data = base64.b64decode(''.join(bundle_match[1].split()), validate=True)
+                            gzip.decompress(data)
+                            (logs/f'{args.name}-bundle.tar.gz').write_bytes(data)
+                            report['log_bundle_file'] = str(logs/f'{args.name}-bundle.tar.gz')
+                        except (ValueError, OSError, EOFError) as error:
+                            report['log_bundle_error'] = str(error)
+                    if series_files or series_errors:
+                        report['hmi_display_series_files'] = series_files
+                    if series_errors:
+                        report['hmi_display_series_errors'] = series_errors
                 if args.render_probe:
                     report['software_gles_verified'] = '\nNAC_SOFTWARE_GLES_OK\n' in console.replace('\r', '')
                     report['graphics_probe_complete'] = '\nNAC_RENDER_DIAG_END\n' in console.replace('\r', '')
@@ -222,6 +261,18 @@ def main():
                                                                '\nNAC_EGL_CAPTURE_STATE_OK\n' in console.replace('\r', ''))
                     except (ValueError, OSError, EOFError) as error:
                         report['frame_error'] = str(error)
+                    if '\nNAC_QT_QUICK_PROBE\n' in console.replace('\r', ''):
+                        report['qt_quick_frame_verified'] = False
+                        try:
+                            pixels = read_qt_quick_frame(console)
+                            frame = logs/f'{args.name}-qt-quick.png'
+                            frame.write_bytes(png_bytes(pixels, 800, 480))
+                            report['qt_quick_frame_file'] = str(frame)
+                            if '\nQT_QUICK_PROBE_STATUS=0\n' not in console.replace('\r', ''):
+                                raise ValueError('Qt Quick probe did not exit successfully')
+                            report['qt_quick_frame_verified'] = True
+                        except (ValueError, OSError) as error:
+                            report['qt_quick_frame_error'] = str(error)
                 report['registers'] = qmp('human-monitor-command', {'command-line':'info registers'})
                 if args.dump_ram:
                     path = str(logs/f'{args.name}-ram.bin').replace('\\', '/')
@@ -240,13 +291,19 @@ def main():
                     process.wait(timeout=5)
             report['exit_code'] = process.returncode
             (logs/f'{args.name}.json').write_text(json.dumps(report, indent=2)+'\n')
-    visible_log = re.sub(r'(NAC_(?:QT_|SWAP_|HMI_DISPLAY_)?FRAME)_BEGIN\n.*?\n\1_END',
+    visible_log = re.sub(r'(NAC_(?:QT_|QT_QUICK_|SWAP_|HMI_DISPLAY_|HMI_DISPLAY_FIRST_|SERIES_[a-z0-9]+_\d{2}_)?FRAME|NAC_BUNDLE)_BEGIN\n.*?\n\1_END',
                          r'\1: [frame payload saved in serial log]',
                          serial.read_text(errors='replace'), flags=re.DOTALL)
     print(visible_log[-1800:])
     print(f'Diagnostics saved to {logs/args.name}.json')
     if report.get('frame_file'):
         print(f'Captured frame saved to {report["frame_file"]}')
+    if report.get('qt_quick_frame_file'):
+        print(f'Qt Quick frame saved to {report["qt_quick_frame_file"]}')
+    if report.get('hmi_display_first_frame_file'):
+        print(f'First distinct HMI frame saved to {report["hmi_display_first_frame_file"]}')
+    for frame in report.get('hmi_display_series_files', []):
+        print(f'HMI frame series: {frame}')
     if args.hmi_probe:
         print('Native HMI observation: '+json.dumps({key: report[key] for key in (
             'hmi_master_alive', 'native_nsm_on_bus', 'native_framework_on_bus',
@@ -267,9 +324,12 @@ def main():
         raise SystemExit('HMI observation did not complete successfully; inspect the logs')
     if args.hmi_display_probe and not (report.get('hmi_display_probe_complete') and report.get('hmi_display_launch_observed')):
         raise SystemExit('Native display launch not observed; inspect the logs and rebuild the render payload if needed')
+    if args.display_on and not report['hmi_display_on_accepted']:
+        raise SystemExit('Guest display-on transition not confirmed; inspect the native HMI log')
     if args.render_probe and not (report.get('software_gles_verified') and report.get('graphics_probe_complete')
-                                  and report.get('rendered_frame_verified') and report.get('swap_capture_verified', True)):
-        raise SystemExit('Software GLES diagnostic failed; inspect the logs')
+                                  and report.get('rendered_frame_verified') and report.get('swap_capture_verified', True)
+                                  and report.get('qt_quick_frame_verified', True)):
+        raise SystemExit('Software rendering diagnostic failed; inspect the logs')
 
 
 if __name__ == '__main__':

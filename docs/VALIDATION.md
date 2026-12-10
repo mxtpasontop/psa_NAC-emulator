@@ -70,7 +70,12 @@ was visually inspected. This was a project-authored diagnostic scene.
 The successful render report had `software_gles_verified`,
 `qt_software_paint_verified` and `rendered_frame_verified` set to `true`,
 `frame_kind` set to `qt_paint_test_scene`, and `hmi_frame_verified` set to `false`.
-No Peugeot HMI frame or Qt Quick scene has been validated.
+On Windows with QEMU `11.0.0` (`v11.0.0-12122-ga4bb4b10c9`), a Wave 4
+`44.07.33.32_NAC-r0` run with `--render-probe --seconds 120 --command-timeout 240`
+also passed the Qt Quick check. The original Qt 5.5 QML engine rendered text and
+rectangles into the Mesa pbuffer. The host verified the background, both
+rectangle colors, and white text pixels, then exported the 800×480 frame. The
+report recorded `qt_quick_frame_verified: true` and `swap_capture_verified: true`.
 
 The render probe's root filesystem is writable only inside QEMU's disposable
 snapshot; the backing image stays unchanged. The previous offscreen/HMI probe
@@ -153,11 +158,155 @@ still report missing vehicle configuration and DateTimeService. The capture
 is an individual application's surface. The full display depends on the
 firmware's compositor and lifecycle.
 
+A Wave 4 run with `prepare_render.py --pixel-startup` and
+`--hmi-display-probe --display-on --observe-seconds 150` saved two native 800×480
+frames. The first showed the Peugeot welcome screen. The guest Node State
+Manager then accepted the simulated `ProductLcSession` display-on transition,
+and the later capture showed the loading panel. The HMI recorded the same
+black-panel request value after the transition. Main-menu startup and touch
+input remain pending.
+
+A separate run started the firmware Settings application with its original
+QML import and plugin paths. A profile-picture persistence lookup failed before
+the process exited with status 139. The published Wave 4 persistence client
+source defines its return code `-32` as `EPERS_NOT_INITIALIZED`. The published
+build recipe is `0.8.0-r45`, and the tested firmware contains `0.8.0-r46`.
+The published initialization path registers with the Persistence Administration
+Service. The stock systemd unit runs that service from `/usr/bin/pers_admin_svc`,
+and the headless probe supplies a temporary `/Data` tree. Starting the native
+service alongside the HMI registered `org.genivi.persistence.admin` on the
+private bus, but Settings still returned `-32` during its file lookup.
+[Peugeot Wave 4 OSS catalog](https://www.peugeot.com/fr/oss-source-codes.html#nac1)
+
+The published service source registers with Node State Manager as a shutdown
+client right after claiming its bus name, and exits if that fails. A standalone
+`pclInitLibrary` probe returned `-36` (registration failure) when the service
+started first, and `0` once NSM owned `org.genivi.NodeStateManager` before the
+service started. The HMI startup script now waits for NSM, then starts
+`pers_admin_svc` and waits for `org.genivi.persistence.admin`.
+
+On 2026-12-09, with QEMU `11.1.0` and that order, the run
+`native-settings-nsm-first` reported both services ready. Settings passed the
+earlier profile-picture lookup without `-32` and did not crash. It loaded its
+configuration, ambiance and carline (`K0_VP_L1`) and was still running when the
+observation ended, waiting for `DispMgrServices`. The display probe in that run
+did not simulate display-on, and its capture was the welcome screen.
+
+### Native main screen (Radio) after display-on
+
+With display-on simulated but no other change, the HMI stayed on the
+`ONOFF_0017_ModuleIsCharging` loading panel
+(`logs/screenshots/native-loading-panel.png`). The master's own debug output
+stopped partway through its constructor. While the master connects to
+AppFwk services, `libModuleTracer` installs a Qt message handler that forwards
+to DLT, and the master never registers that DLT application. The opt-in
+diagnostic preload `guest-src/qt_log_keep.c` keeps the first (console) handler
+for the master process only. With it, the master log showed this sequence:
+
+- The master could not read the `LastAppId` persistence key. It fell back to the
+  factory last-user-context (LUC) application, `ovip-sys-radio-app.service`.
+- At display-on, `HMIMaster::sltLucTimedOut` fired. No fallback application was
+  available, so the master logged `FallbackLUCApplication could not be asked to
+  show!` and the internal application completed its runup.
+- `HMIMaster::notifyAlive` ignores alive reports once runup is complete, as the
+  disassembly of `libHMIMasterLib.so` shows. RadioApp, started after display-on,
+  registered and reported alive, but was never asked to show its main screen.
+
+On a real unit, systemd starts the LUC application before display-on. The
+overlay `guest/overlays/main-screen` reproduces that order:
+
+1. It waits for the welcome frame.
+2. It starts the native `RadioApp`, using the environment from its unit file and
+   the capture bridge.
+3. It waits until the master logs Radio's alive report.
+4. It starts `HMISystemApplication`.
+5. It sends the NSM display-on request.
+
+Run it with:
+
+```
+python tools/run_overlay.py guest/overlays/main-screen native-main-screen --hmi-display-probe --display-on --seconds 120 --command-timeout 300 --observe-seconds 900 --name native-main-screen
+```
+
+The overlay also enables a verbose DLT capture (the firmware's `dlt-daemon` and
+`dlt-receive`). The collector returns every native log, the decoded DLT trace
+and the bus-name owners as `logs/<name>-bundle.tar.gz`.
+
+On 2026-12-09, in run `main-screen-luc-early`, the master logged:
+
+- `notifyAlive( "ovip-sys-radio-app.service" ) … LUCDelayed = true`
+- `LUC delay start`
+- `startLUCApp()`
+- `ClientBroker::notifyShowMainScreenApplication( "ovip-sys-radio-app.service" , 1 )`
+- `sltMainScreenActive( "ovip-sys-radio-app.service" )`
+
+RadioApp's own surface rendered the native Radio main screen at 800×480: the
+Band panel and the OPTIONS / Frequency / Presets / List / SOURCES bar
+(`logs/screenshots/native-main-screen.png`). The frequency area is empty because
+no tuner service is present. A second run, `native-main-screen`, started from
+the tracked overlay with `tools/run_overlay.py`. It logged the same handover and
+rendered the same main screen.
+
+Each application renders into its own captured pbuffer, and no compositor is
+emulated. The status line drawn by the internal application is therefore not
+part of the image. The internal application's last captured frame remains the
+welcome screen.
+
+### Live session with touch input
+
+`tools/live.py` boots the main-screen recipe with a live flag, then serves a
+local page at `http://127.0.0.1:8765/` (127.0.0.1 only). It works as follows:
+
+- **Touch devices.** The guest loads the firmware's own `evdev.ko` and
+  `uinput.ko`. `nac-touchd` (`guest-src/touchd.c`) creates one virtual
+  multitouch screen per native app. Each app reads its device through Qt's
+  `evdevtouch` plugin (`QT_QPA_GENERIC_PLUGINS`).
+- **Frames.** The EGL bridge publishes every presented frame as RGBA when
+  `NAC_EGL_LIVE` is set. `guest/live.sh` streams new frames over the serial
+  console and passes touch lines from the host to `nac-touchd`.
+- **Viewer.** The page stacks the app surfaces with the most recently updated
+  one on top. Mouse presses, drags and releases become touches for the topmost
+  app; a manual target selector is also available. Log buttons fetch the tail
+  of a native log into the page.
+
+The firmware's icon images were missing from the guest. The image providers
+failed for `image://icontactile/...` and `image://ambiance/...`, so icon buttons
+such as Back had no image. The encrypted `ui-pixel-wvga.tar.gz` parts can now be
+decrypted without the OpenSSL command-line tool:
+
+- `tools/smime_decrypt.py` calls the CMS functions of QEMU's bundled
+  `libcrypto-3-x64.dll`.
+- Its output matched the earlier OpenSSL extraction (`Starting.png`, identical
+  bytes).
+- `prepare_render.py --pixel-universe` packages the Pixel icons, ambiances and
+  `carline_1` with hard links kept: 13,658 files and 19,107 links, 50.6 MB
+  unpacked.
+
+Results, verified on 2026-12-09 and 2026-12-10 (runs `live-test`, `live-icons`,
+`live-zones`):
+
+- Radio's main screen rendered with its icons, ambiance background, seek arrows
+  and tuning scale (`logs/screenshots/native-main-screen-icons.png`).
+- A tap on **List** opened the native RADIO STATIONS page
+  (`logs/screenshots/native-radio-stations-touch.png`).
+- A tap on its Back arrow returned to the main screen.
+
+Not working yet:
+
+- **Switching between apps.** OPTIONS raises `INFO_SOFT_KEY_MEDIA_SECONDARY`. The
+  master's `Launcher::skBoost` then asks systemd to `StartUnit
+  luc@sk-boost-media.service`, which on a unit runs `luc-client.sh` and starts
+  `ovip-sys-media-app.service`. No systemd runs on the private bus, so nothing
+  starts.
+- **Secondary windows.** Each zone surface is a separate Qt window. `minimalegl`
+  gives every window in a process one shared surface, so secondary windows do
+  not appear: the internal app's status line, loading panels and popups.
+
 ## Limits of these results
 
 The quick UI probe stops the HMI process at an early initialization checkpoint.
 The longer probe observes native service startup. These tests
-do not demonstrate a fully initialized HMI, Qt Quick rendering, complete
+do not demonstrate a fully initialized HMI, complete
 systemd startup, navigation, audio, vehicle communication or real hardware
 compatibility. Winston's Vivante output plugin still requires `/dev/galcore`.
 Missing persistence keys and vehicle services remain unresolved.

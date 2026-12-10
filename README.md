@@ -4,8 +4,8 @@ A Windows development environment for running original Peugeot/Continental
 NAC firmware in QEMU using **TCG software emulation**. VT-x, AMD-V, Hyper-V and
 WSL are not required.
 
-**This is an experimental headless rehosting project. The Peugeot touchscreen
-interface does not render yet.**
+**This is an experimental headless rehosting project. The native loading panel
+can render. The interactive Peugeot touchscreen is still in development.**
 
 This project boots the original ARM Linux kernel and early userspace from the
 local Peugeot/Continental NAC Wave 4 update, version `44.07.33.32_NAC-r0`, on
@@ -18,8 +18,8 @@ enters its startup code and begins constructing its master object. An optional
 longer HMI probe starts the native Node State Manager and application framework,
 verifies their D-Bus service registrations, and reaches the master's own public
 D-Bus service registration beyond that checkpoint. The optional
-Mesa/Xvfb overlay renders a verified 800×480 test scene through the
-firmware's own Qt OpenGL paint engine. The native display probe can also
+Mesa/Xvfb overlay renders verified 800×480 test scenes through the firmware's
+Qt OpenGL paint engine and Qt Quick. The native display probe can also
 capture the display application's EGL surface while the full touchscreen
 interface is still in development.
 This is a development environment for rehosting the actual firmware.
@@ -33,6 +33,7 @@ This is a development environment for rehosting the actual firmware.
 | Native NSM and application framework | Run and register D-Bus services in the HMI observation probe |
 | Software EGL/GLES with Mesa softpipe | Renders and verifies pixels |
 | Original Qt OpenGL paint engine | Renders an 800×480 diagnostic scene; exports PNG |
+| Original Qt Quick scene graph | Renders an 800×480 QML scene with text and colored shapes; exports PNG |
 | Complete HMI and rendered touchscreen | Not implemented |
 | Vehicle services, CAN, audio, radio and navigation | Not validated |
 
@@ -210,10 +211,16 @@ libraries. It then launches `HMIInternalApplication` with Mesa software EGL afte
 the master registers on D-Bus. It collects Surface Manager and display-app logs
 in `logs/hmi-display-check-serial.log`, with startup and frame results in
 `logs/hmi-display-check.json`. If the app presents a frame, the probe writes
-`logs/hmi-display-check-display.png`. A captured surface can be incomplete or
-blank. The probe omits the Internet HMI group plugin after a startup crash
-with the InternetDataService absent. This change takes place inside the
-temporary QEMU snapshot.
+`logs/hmi-display-check-display.png`. When the first visible frame differs from
+the later capture, the probe also saves `logs/hmi-display-check-display-first.png`.
+The probe omits the Internet HMI group plugin inside the temporary QEMU snapshot
+because that plugin crashes when the InternetDataService is absent.
+
+Run `prepare_render.py --pixel-startup` to include the original Peugeot Pixel
+welcome and background images from the local Wave 4 update. The native display
+probe uses the firmware's UI framework linker to select these theme assets.
+With that payload, `--display-on` waits for the welcome frame and requests the
+display-on state from the guest Node State Manager.
 
 ## Probe software graphics
 
@@ -237,28 +244,29 @@ Mesa's **softpipe** software renderer, and verifies a real GLES pbuffer by
 reading its pixels. It then uses the original Qt 5.5 `minimalegl` platform,
 `QOpenGLContext`, `QOpenGLPaintDevice` and `QPainter` to render coloured rectangles.
 `guest-src/egl_bridge.c` adapts minimalegl's null native window to a real
-800×480 Mesa pbuffer. No fake GPU device or precomputed frame is supplied.
+800×480 Mesa pbuffer. The Qt Quick check uses the firmware's QML engine to
+render a window with text and rectangles through the same adapter. The host
+checks the expected colors and text pixels in the captured frame.
 
-A successful run saves `logs/render-check-frame.png`, the serial transcript
-and a report containing:
+A successful run saves `logs/render-check-frame.png` for the Qt paint test,
+`logs/render-check-qt-quick.png` for the QML test, the serial transcript, and a
+JSON report.
 
 ```json
 {
   "software_gles_verified": true,
   "qt_software_paint_verified": true,
+  "qt_quick_frame_verified": true,
   "rendered_frame_verified": true,
   "frame_kind": "qt_paint_test_scene",
   "hmi_frame_verified": false
 }
 ```
 
-The PNG is a diagnostic scene, not the Peugeot interface. This verifies the
-software graphics foundation; Qt Quick and the complete HMI are still untested.
-The render probe temporarily mounts its **disposable QEMU disk snapshot**
-writable to add an XKB compiler link. The backing image and OEM update stay
-intact. Other probes continue to mount the root filesystem read-only. Mesa and
-the EGL adapter are enabled only in this probe, and its larger initramfs is
-separate from the existing UI diagnostic.
+Both PNGs show diagnostic scenes. The complete Peugeot touchscreen remains in
+development. The render and native display probes mount a **disposable QEMU
+disk snapshot** writable to add an XKB compiler link. They use a separate
+initramfs with Mesa and the EGL adapter.
 
 ## Interactive serial console
 

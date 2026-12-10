@@ -27,6 +27,23 @@ def read_frame(console, marker, width, height, compressed=False):
     return data
 
 
+def read_qt_quick_frame(console):
+    width, height = 800, 480
+    ppm = read_frame(console, 'NAC_QT_QUICK_FRAME', width, height, compressed=True)
+    pixels = ppm[-width*height*3:]
+    for (x, y), expected in [((20, 20), b'\x10\x20\x40'), ((220, 300), b'\xd0\x30\x30'),
+                             ((580, 300), b'\x30\xd0\x60')]:
+        offset = (y*width+x)*3
+        if pixels[offset:offset+3] != expected:
+            raise ValueError(f'Qt Quick frame has the wrong color at ({x}, {y})')
+    # Text is the only white element in this band of the diagnostic scene.
+    for y in range(72, 140):
+        row = (y*width+100)*3
+        if any(pixels[offset:offset+3] == b'\xff\xff\xff' for offset in range(row, row+440*3, 3)):
+            return ppm
+    raise ValueError('Qt Quick frame is missing the white text')
+
+
 def png_bytes(ppm, width, height):
     header = f'P6\n{width} {height}\n255\n'.encode()
     if not ppm.startswith(header) or len(ppm) != len(header)+width*height*3:

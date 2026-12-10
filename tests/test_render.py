@@ -10,7 +10,7 @@ import unittest
 import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'tools'))
-from frames import read_frame, png_bytes
+from frames import read_frame, read_qt_quick_frame, png_bytes
 from prepare_render import data_archive
 
 
@@ -40,6 +40,28 @@ class FrameTests(unittest.TestCase):
         corrupt[-8] ^= 1  # Corrupt the gzip CRC, retaining a valid image payload.
         with self.assertRaises(ValueError):
             read_frame(self.transfer(corrupt),'FRAME',2,1,True)
+
+    def test_qt_quick_frame_requires_scene_colors_and_a_white_text_pixel(self):
+        header = b'P6\n800 480\n255\n'
+        pixels = bytearray(b'\x10\x20\x40' * (800*480))
+
+        def set_pixel(x, y, color):
+            offset = (y*800+x)*3
+            pixels[offset:offset+3] = color
+
+        def transfer():
+            return self.transfer(gzip.compress(header+pixels)).replace('FRAME_', 'NAC_QT_QUICK_FRAME_')
+
+        with self.assertRaisesRegex(ValueError, 'wrong color'):
+            read_qt_quick_frame(transfer())
+        set_pixel(220, 300, b'\xd0\x30\x30')
+        set_pixel(580, 300, b'\x30\xd0\x60')
+        set_pixel(105, 90, b'\x00\xff\xff')
+        set_pixel(106, 90, b'\xff\x00\x00')
+        with self.assertRaisesRegex(ValueError, 'missing the white text'):
+            read_qt_quick_frame(transfer())
+        set_pixel(107, 90, b'\xff\xff\xff')
+        self.assertEqual(read_qt_quick_frame(transfer()), header+pixels)
 
     def test_png_has_rgb_dimensions_valid_crc_and_expected_scanline(self):
         png = png_bytes(self.ppm,2,1)

@@ -42,7 +42,8 @@ if __name__ == '__main__':
     parser.add_argument('directory', type=Path)
     parser.add_argument('output', type=Path)
     parser.add_argument('--original', type=Path, default=Path(__file__).resolve().parents[1]/'images/earlyaudio.cpio')
-    parser.add_argument('--exclude', action='append', default=[], help='Exclude a relative payload path and its children')
+    # guest/overlays holds opt-in experiment payloads that tools/run_overlay.py adds on demand.
+    parser.add_argument('--exclude', action='append', default=['overlays'], help='Exclude a relative payload path and its children (overlays/ is always excluded)')
     args = parser.parse_args()
     if not args.directory.is_dir() or args.original.resolve() == args.output.resolve():
         parser.error('Supply a payload directory and a separate output file')

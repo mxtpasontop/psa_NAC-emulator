@@ -16,7 +16,10 @@ guest/strace
 guest/qt-probe
 guest/egl-probe
 guest/qt-render-probe
+guest/qt-quick-probe
 guest/libNacEglBridge.so
+guest/libNacQtLogKeep.so
+guest/nac-touchd
 guest/mesa/
 *.idb
 *.i64
@@ -26,3 +29,7 @@ guest/mesa/
 *.nam
 *.til
 *.o
+tools/python/
+guest/libNacMasterTiming.so
+guest/nac-unitd
+tools/git/

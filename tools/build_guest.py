@@ -17,7 +17,10 @@ def main():
     (guest/'logger').mkdir(exist_ok=True)
     objects = BASE/'tools/build'
     objects.mkdir(exist_ok=True)
-    for source in ['console_logger', 'qt_probe', 'egl_probe', 'egl_bridge', 'qt_render_probe']:
+    executables = [('qt_probe', 'qt-probe'), ('egl_probe', 'egl-probe'),
+                   ('qt_render_probe', 'qt-render-probe'), ('qt_quick_probe', 'qt-quick-probe'),
+                   ('touchd', 'nac-touchd'), ('unitd', 'nac-unitd')]
+    for source in ['console_logger', 'egl_bridge', 'qt_log_keep', 'master_timing', *(source for source, _ in executables)]:
         subprocess.run(flags+['-o', str(objects/(source+'.o')),
                              str(BASE/'guest-src'/(source+'.c'))], check=True)
     linker = BASE/'tools/binutils/ucrt64/bin/arm-none-eabi-ld.exe'
@@ -29,8 +32,11 @@ def main():
     subprocess.run(link+['-shared', '-o', str(guest/'libNacEglBridge.so'),
                          str(objects/'egl_bridge.o')], check=True, env=env)
     libs = BASE/'inspection/graphics/lib'
-    for source, binary in [('qt_probe', 'qt-probe'), ('egl_probe', 'egl-probe'),
-                           ('qt_render_probe', 'qt-render-probe')]:
+    subprocess.run(link+['-shared', '-o', str(guest/'libNacQtLogKeep.so'), str(objects/'qt_log_keep.o'),
+                         str(libs/'libc-2.18.so'), str(libs/'libdl-2.18.so')], check=True, env=env)
+    subprocess.run(link+['-shared', '-o', str(guest/'libNacMasterTiming.so'), str(objects/'master_timing.o'),
+                         str(libs/'libc-2.18.so'), str(libs/'libdl-2.18.so')], check=True, env=env)
+    for source, binary in executables:
         subprocess.run([*link, '-e', '_start', '-Ttext-segment=0x10000',
                     '--dynamic-linker', '/lib/ld-linux-armhf.so.3',
                     '-o', str(guest/binary), str(objects/(source+'.o')),
